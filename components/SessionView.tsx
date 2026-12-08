@@ -4,11 +4,11 @@ import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
 	db,
+	addSessionSet,
 	addExerciseToSession,
+	deleteSessionSet,
 	finishSession,
 	patch,
-	put,
-	remove,
 	removeExerciseFromSession,
 	removeSession,
 	replaceSessionExercise,
@@ -70,12 +70,8 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 
 	async function addSet(group: SessionSet[]) {
 		const last = group[group.length - 1];
-		await put("sessionSets", {
-			id: crypto.randomUUID(), sessionId: id, exerciseId: last.exerciseId, position: last.position,
-			setNumber: last.setNumber + 1, weight: last.weight, reps: last.reps, done: false,
-			durationMinutes: last.durationMinutes, distanceMiles: last.distanceMiles,
-			setType: "normal",
-		});
+		if (!last || session?.status === "completed") return;
+		await addSessionSet(id, last.exerciseId, last.position);
 	}
 
 	async function deleteSession() {
@@ -90,13 +86,8 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}
 
 	async function deleteSet(group: SessionSet[], set: SessionSet) {
-		await remove("sessionSets", set.id);
-		const remaining = group
-			.filter((item) => item.id !== set.id)
-			.sort((a, b) => a.setNumber - b.setNumber);
-		await Promise.all(remaining.map((item, index) =>
-			patch("sessionSets", item.id, { setNumber: index + 1 }),
-		));
+		if (session?.status === "completed") return;
+		await deleteSessionSet(id, set.position, set.id);
 	}
 
 	async function changeSetType(set: SessionSet, setType: NonNullable<SessionSet["setType"]>) {
@@ -291,7 +282,12 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 						))}
 					</ul>
 					<div className="mt-2 flex gap-2">
-						<button className={clsx(acceptanceBtn, "w-full text-base")} onClick={() => addSet(group)}>
+						<button
+							type="button"
+							disabled={session?.status === "completed"}
+							className={clsx(acceptanceBtn, "w-full text-base disabled:cursor-not-allowed disabled:opacity-40")}
+							onClick={() => addSet(group)}
+						>
 							{isCardio ? "Add activity" : "Add set"}
 						</button>
 					</div>

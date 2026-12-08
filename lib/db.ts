@@ -199,6 +199,84 @@ export async function replaceSessionExercise(
   });
 }
 
+export async function addSessionSet(sessionId: string, exerciseId: string, position: number): Promise<void> {
+  await db.transaction("rw", [db.exercises, db.sessions, db.sessionSets, db.outbox], async () => {
+    const session = await db.sessions.get(sessionId);
+    if (!session || session.status === "completed") return;
+
+    const exercise = await db.exercises.get(exerciseId);
+    const isCardio = exercise?.type === "cardio";
+    const group = (await db.sessionSets.where("sessionId").equals(sessionId).toArray())
+      .filter((set) => set.position === position)
+      .sort((a, b) => a.setNumber - b.setNumber);
+    const last = group[group.length - 1];
+    if (!last) return;
+
+    const timestamp = Date.now();
+    const setNumber = Math.max(...group.map((set) => set.setNumber)) + 1;
+    const nextSet: SessionSet = {
+      id: crypto.randomUUID(),
+      sessionId,
+      exerciseId,
+      position,
+      setNumber,
+      weight: isCardio ? 0 : last.weight,
+      reps: isCardio ? 0 : last.reps,
+      ...(isCardio && {
+        durationMinutes: last.durationMinutes,
+        distanceMiles: last.distanceMiles,
+      }),
+      done: false,
+      setType: "normal",
+      updatedAt: timestamp,
+    };
+    await db.sessionSets.add(nextSet);
+    await db.outbox.add({
+      table: "sessionSets",
+      recordId: nextSet.id,
+      op: "put",
+      payload: nextSet,
+      ts: timestamp,
+    });
+  });
+}
+
+export async function deleteSessionSet(sessionId: string, position: number, setId: string): Promise<void> {
+  await db.transaction("rw", [db.sessions, db.sessionSets, db.outbox], async () => {
+    const session = await db.sessions.get(sessionId);
+    if (!session || session.status === "completed") return;
+
+    const set = await db.sessionSets.get(setId);
+    if (!set || set.sessionId !== sessionId) return;
+
+    const timestamp = Date.now();
+    const remaining = (await db.sessionSets.where("sessionId").equals(sessionId).toArray())
+      .filter((item) => item.position === position && item.id !== setId)
+      .sort((a, b) => a.setNumber - b.setNumber);
+
+    await db.sessionSets.delete(setId);
+    await db.outbox.add({
+      table: "sessionSets",
+      recordId: setId,
+      op: "delete",
+      ts: timestamp,
+    });
+
+    for (const [index, item] of remaining.entries()) {
+      if (item.setNumber === index + 1) continue;
+      const updated = { ...item, setNumber: index + 1, updatedAt: timestamp };
+      await db.sessionSets.put(updated);
+      await db.outbox.add({
+        table: "sessionSets",
+        recordId: updated.id,
+        op: "put",
+        payload: updated,
+        ts: timestamp,
+      });
+    }
+  });
+}
+
 export async function addExerciseToSession(sessionId: string, exerciseId: string, updateTemplate: boolean) {
   await db.transaction("rw", [db.exercises, db.sessions, db.sessionSets, db.templateExercises, db.outbox], async () => {
     const session = await db.sessions.get(sessionId);

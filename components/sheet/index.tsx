@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { baseBtn } from "@/components/ui";
 
@@ -14,10 +15,28 @@ export interface SheetProps {
 
 export function Sheet({ title, onClose, children, action, className }: SheetProps) {
   const [isVisible, setIsVisible] = useState(false);
+  const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const previousRootOverflow = root.style.overflow;
+    const previousRootOverscroll = root.style.overscrollBehavior;
+    const previousOverflow = document.body.style.overflow;
+    const previousOverscroll = document.body.style.overscrollBehavior;
+    root.style.overflow = "hidden";
+    root.style.overscrollBehavior = "none";
+    document.body.style.overflow = "hidden";
+    document.body.style.overscrollBehavior = "none";
+    setPortalRoot(document.body);
+
     const timer = window.setTimeout(() => setIsVisible(true), 10);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      root.style.overflow = previousRootOverflow;
+      root.style.overscrollBehavior = previousRootOverscroll;
+      document.body.style.overflow = previousOverflow;
+      document.body.style.overscrollBehavior = previousOverscroll;
+    };
   }, []);
 
   function close() {
@@ -35,8 +54,10 @@ export function Sheet({ title, onClose, children, action, className }: SheetProp
     }
   }
 
-  return (
-    <section className="fixed inset-0 z-40" onKeyDown={onKeyDown}>
+  if (!portalRoot) return null;
+
+  return createPortal(
+    <section className="fixed inset-0 z-40 h-dvh w-full overflow-hidden" onKeyDown={onKeyDown}>
       <button
         type="button"
         aria-label={`Close ${title} sheet`}
@@ -69,6 +90,7 @@ export function Sheet({ title, onClose, children, action, className }: SheetProp
           {content}
         </div>
       </section>
-    </section>
+    </section>,
+    portalRoot,
   );
 }

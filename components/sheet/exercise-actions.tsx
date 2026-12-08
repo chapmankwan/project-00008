@@ -7,6 +7,7 @@ export interface ExerciseActionsSheetProps {
   onClose: () => void;
   onReplace: () => void;
   onRemove: () => boolean | void | Promise<boolean | void>;
+  removeLabel?: string;
 }
 
 export function ExerciseActionsSheet({
@@ -14,6 +15,7 @@ export function ExerciseActionsSheet({
   onClose,
   onReplace,
   onRemove,
+  removeLabel = "Remove from this workout",
 }: ExerciseActionsSheetProps) {
   return (
     <Sheet title={exerciseName} onClose={onClose}>
@@ -34,7 +36,7 @@ export function ExerciseActionsSheet({
               if (removed !== false) closeSheet();
             }}
           >
-            Remove from this workout
+            {removeLabel}
           </button>
         </div>
       )}
