@@ -188,10 +188,12 @@ export function AddExercisesSheet({
                   className="size-5 shrink-0 cursor-pointer rounded border-mono-500/30 bg-mono-700/60 text-lavender-400 focus:ring-lavender-300"
                 />
                 <span className="min-w-0 flex-1 text-base text-mono-200">{exercise.name}</span>
-                <span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
-                  {exercise.type === "cardio" ? "Cardio" : "Strength"}
+                <span className="ml-auto flex max-w-[40%] shrink-0 flex-col items-end gap-1">
+                  <span className="rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
+                    {exercise.type === "cardio" ? "Cardio" : "Strength"}
+                  </span>
+                  <span className="max-w-full wrap-break-word text-right text-xs text-mono-400">{exercise.muscle}</span>
                 </span>
-                <span className="max-w-[35%] text-right text-xs text-mono-400">{exercise.muscle}</span>
               </label>
             </li>
           ))}

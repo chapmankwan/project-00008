@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, patch, putMany, remove, startSession, type TemplateExercise, type TemplateTargetSet } from "@/lib/db";
 import { SET_TYPE_SHORT_LABELS, type SetType } from "@/lib/set-types";
-import { Num, baseBtn } from "./ui";
+import { Num, acceptanceBtn, baseBtn } from "./ui";
 import { AddExercisesSheet, SettingSetTypeSheet } from "@/components";
 
 import clsx from "clsx";
@@ -99,7 +99,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
 
       <button
         type="button"
-        className={clsx(baseBtn, "w-full disabled:border-0 disabled:text-mono-700 disabled:bg-mono-700/50 disabled:cursor-not-allowed")}
+        className={clsx(acceptanceBtn, "w-full disabled:border-0 disabled:text-mono-700 disabled:bg-mono-700/50 disabled:cursor-not-allowed")}
         disabled={entries.length === 0}
         onClick={() => void startWorkout()}
       >
