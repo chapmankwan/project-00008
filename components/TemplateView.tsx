@@ -154,7 +154,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
             const isCardio = exerciseTypes.get(en.exerciseId) === "cardio";
             return (
               <li key={en.id} className="rounded-lg border border-mono-600 bg-mono-700 p-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <p className="min-w-0 flex-1 truncate font-medium">{names.get(en.exerciseId) ?? "Unknown exercise"}</p>
                   <span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
                     {isCardio ? "Cardio" : "Strength"}
@@ -162,7 +162,8 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                   <button
                     type="button"
                     aria-label={`Exercise actions for ${names.get(en.exerciseId) ?? "exercise"}`}
-                    className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-mono-300 hover:bg-mono-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lavender-300"
+                    title="Exercise actions"
+                    className="cursor-pointer grid size-9 shrink-0 place-items-center rounded-full text-mono-300 hover:bg-mono-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lavender-300"
                     onClick={() => setExerciseAction({ entryId: en.id, exerciseId: en.exerciseId, mode: "menu" })}
                   >
                     <EllipsisVerticalIcon />
