@@ -19,7 +19,7 @@ import { acceptanceBtn, btn, baseBtn, Num, refusalBtn } from "./ui";
 import { SwipeToDelete } from "./swipe-to-delete";
 import clsx from "clsx";
 import { EllipsisVerticalIcon } from "@/app/icons";
-import { AddExercisesSheet, SettingSetTypeSheet, Sheet } from "@/components";
+import { AddExercisesSheet, ExerciseActionsSheet, SettingSetTypeSheet } from "@/components";
 
 export default function SessionView({ id, onBack }: { id: string; onBack: () => void }) {
 	const [setOptionsTarget, setSetOptionsTarget] = useState<SessionSet | null>(null);
@@ -108,9 +108,10 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}
 
 	async function removeExercise(position: number) {
-		if (!window.confirm("Remove this exercise and its sets from this workout?")) return;
+		if (!window.confirm("Remove this exercise and its sets from this workout?")) return false;
 		await removeExerciseFromSession(id, position);
 		closeExerciseActions();
+		return true;
 	}
 
 	async function replaceExerciseWithSelection(exerciseIds: string[], updateRoutine: boolean) {
@@ -310,7 +311,6 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
         }
 				</div>
 			</div>
-			{/* This is temporary, we can use a generic sheet for content after */}
 			{setOptionsTarget && (
 				<SettingSetTypeSheet
 					title={`Set ${setOptionsTarget.setNumber} type`}
@@ -319,23 +319,12 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				/>
 			)}
 			{exerciseAction?.mode === "menu" && (
-				<Sheet title={"temp"} onClose={closeExerciseActions}>
-					<h3 id="exercise-actions-title" className="font-semibold">{names.get(exerciseAction.exerciseId) ?? "Exercise"}</h3>
-					<button
-						type="button"
-						className="cursor-pointer min-h-11 w-full rounded-lg bg-mono-800 px-4 text-left hover:bg-mono-600"
-						onClick={() => setExerciseAction({ ...exerciseAction, mode: "replace" })}
-					>
-						Replace exercise
-					</button>
-					<button
-						type="button"
-						className="cursor-pointer min-h-11 w-full rounded-lg bg-blush-900/60 px-4 text-left text-blush-200 hover:bg-blush-900"
-						onClick={() => void removeExercise(exerciseAction.position)}
-					>
-						Remove from this workout
-					</button>
-				</Sheet>
+				<ExerciseActionsSheet
+					exerciseName={names.get(exerciseAction.exerciseId) ?? "Exercise"}
+					onClose={closeExerciseActions}
+					onReplace={() => setExerciseAction({ ...exerciseAction, mode: "replace" })}
+					onRemove={() => removeExercise(exerciseAction.position)}
+				/>
 			)}
 			{exerciseAction?.mode === "replace" && (
 				<AddExercisesSheet
