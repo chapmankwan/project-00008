@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
 	db,
@@ -19,7 +19,7 @@ import { acceptanceBtn, btn, baseBtn, Num, refusalBtn } from "./ui";
 import { SwipeToDelete } from "./swipe-to-delete";
 import clsx from "clsx";
 import { EllipsisVerticalIcon } from "@/app/icons";
-import { AddExercisesSheet, ExerciseActionsSheet, SettingSetTypeSheet, Sheet } from "@/components";
+import { AddExercisesSheet, ExerciseActionsSheet, formatRestDuration, REST_TIMER_MAX_SECONDS, RestTimerSheet, SettingSetTypeSheet } from "@/components";
 
 type RestTimerState = {
 	durationSecondsByExercise: Record<string, number>;
@@ -27,16 +27,6 @@ type RestTimerState = {
 };
 
 const REST_TIMER_OFF: RestTimerState = { durationSecondsByExercise: {}, activeTimer: null };
-const REST_TIMER_MAX_SECONDS = 5 * 60;
-const REST_TIMER_STEP_SECONDS = 5;
-const REST_TIMER_ROW_HEIGHT = 44;
-const REST_TIMER_OPTIONS = [
-	0,
-	...Array.from(
-		{ length: (REST_TIMER_MAX_SECONDS - 10) / REST_TIMER_STEP_SECONDS + 1 },
-		(_, index) => 10 + index * REST_TIMER_STEP_SECONDS,
-	),
-];
 
 function isRestDuration(value: unknown): value is number {
 	return value === 0
@@ -87,87 +77,10 @@ function getRestDuration(state: RestTimerState, exerciseId: string) {
 	return state.durationSecondsByExercise[exerciseId] ?? state.durationSecondsByExercise["*"] ?? 0;
 }
 
-function formatRestDuration(seconds: number) {
-	const minutes = Math.floor(seconds / 60);
-	const remainingSeconds = seconds % 60;
-	if (minutes === 0) return `${seconds}s`;
-	return remainingSeconds === 0 ? `${minutes}m` : `${minutes}m ${remainingSeconds}s`;
-}
-
 function formatRestCountdown(seconds: number) {
 	const minutes = Math.floor(seconds / 60);
 	const remainingSeconds = seconds % 60;
 	return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
-}
-
-function RestDurationPicker({ durationSeconds, onChange }: {
-	durationSeconds: number;
-	onChange: (seconds: number) => void;
-}) {
-	const pickerRef = useRef<HTMLDivElement>(null);
-	const selectedIndex = Math.max(0, REST_TIMER_OPTIONS.indexOf(durationSeconds));
-
-	useEffect(() => {
-		pickerRef.current?.scrollTo({ top: selectedIndex * REST_TIMER_ROW_HEIGHT });
-	}, []);
-
-	function selectIndex(index: number) {
-		const nextIndex = Math.max(0, Math.min(REST_TIMER_OPTIONS.length - 1, index));
-		onChange(REST_TIMER_OPTIONS[nextIndex]);
-		pickerRef.current?.scrollTo({
-			top: nextIndex * REST_TIMER_ROW_HEIGHT,
-			behavior: "smooth",
-		});
-	}
-
-	return (
-		<div className="space-y-2">
-			<p className="text-sm text-mono-300">Choose rest duration</p>
-			<div className="relative h-[220px] overflow-hidden">
-				<div aria-hidden="true" className="pointer-events-none absolute inset-x-2 top-1/2 z-10 h-11 -translate-y-1/2 rounded-lg border border-lavender-400/40 bg-mono-700/60" />
-				<div
-					ref={pickerRef}
-					role="listbox"
-					aria-label="Rest timer duration"
-					aria-activedescendant={`rest-duration-${durationSeconds}`}
-					tabIndex={0}
-					onScroll={(event) => {
-						const index = Math.round(event.currentTarget.scrollTop / REST_TIMER_ROW_HEIGHT);
-						const nextDuration = REST_TIMER_OPTIONS[index];
-						if (nextDuration !== undefined && nextDuration !== durationSeconds) onChange(nextDuration);
-					}}
-					onKeyDown={(event) => {
-						if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-							event.preventDefault();
-							selectIndex(selectedIndex + (event.key === "ArrowDown" ? 1 : -1));
-						} else if (event.key === "Home" || event.key === "End") {
-							event.preventDefault();
-							selectIndex(event.key === "Home" ? 0 : REST_TIMER_OPTIONS.length - 1);
-						}
-					}}
-					className="relative z-0 h-full snap-y snap-mandatory overflow-y-auto overscroll-contain py-[88px] text-center"
-				>
-					<div aria-hidden="true" className="h-0" />
-					{REST_TIMER_OPTIONS.map((seconds, index) => (
-						<div
-							id={`rest-duration-${seconds}`}
-							key={seconds}
-							role="option"
-							aria-selected={seconds === durationSeconds}
-							onClick={() => selectIndex(index)}
-							className={clsx(
-								"flex h-11 shrink-0 snap-center cursor-pointer items-center justify-center text-base",
-								seconds === durationSeconds ? "font-semibold text-mono-100" : "text-mono-400",
-							)}
-						>
-							{seconds === 0 ? "Off" : formatRestDuration(seconds)}
-						</div>
-					))}
-					<div aria-hidden="true" className="h-0" />
-				</div>
-			</div>
-		</div>
-	);
 }
 
 export default function SessionView({ id, onBack }: { id: string; onBack: () => void }) {
@@ -416,7 +329,9 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				</div>
 			</div>
 
-			{isActiveSession && restTimerError && <p role="alert" className="shrink-0 text-center text-xs text-blush-300">{restTimerError}</p>}
+			{isActiveSession && restTimerError && !restTimerExerciseId && (
+				<p role="alert" className="shrink-0 text-center text-xs text-blush-300">{restTimerError}</p>
+			)}
 
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-mono-700">
 				{groups.size === 0 && <p className="text-mono-400">No sets or activities yet. Add an exercise to start your workout.</p>}
@@ -619,19 +534,13 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				/>
 			)}
 			{restTimerExerciseId && (
-				<Sheet
-					title={`${names.get(restTimerExerciseId) ?? "Exercise"} rest timer`}
+				<RestTimerSheet
+					exerciseName={names.get(restTimerExerciseId) ?? "Exercise"}
+					durationSeconds={getRestDuration(restTimer, restTimerExerciseId)}
+					onDurationChange={(durationSeconds) => setExerciseRestDuration(restTimerExerciseId, durationSeconds)}
 					onClose={() => setRestTimerExerciseId(null)}
-				>
-					<div className="space-y-4">
-						<p className="text-sm text-mono-300">Automatically start this timer when you complete a strength set.</p>
-						<RestDurationPicker
-							durationSeconds={getRestDuration(restTimer, restTimerExerciseId)}
-							onChange={(durationSeconds) => setExerciseRestDuration(restTimerExerciseId, durationSeconds)}
-						/>
-						{restTimerError && <p role="alert" className="text-sm text-blush-300">{restTimerError}</p>}
-					</div>
-				</Sheet>
+					error={restTimerError}
+				/>
 			)}
 		</section>
 	);
