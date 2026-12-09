@@ -286,7 +286,7 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
     const isCardio = exercise?.type === "cardio";
     const sessionSets = await db.sessionSets.where("sessionId").equals(sessionId).toArray();
     const position = Math.max(-1, ...sessionSets.map((set) => set.position)) + 1;
-    const last = (await lastSets(exerciseId)).at(-1);
+    const last = (await lastSets(exerciseId, session.startedAt)).at(-1);
     const timestamp = Date.now();
     const newSet: SessionSet = {
       id: crypto.randomUUID(),
@@ -333,13 +333,46 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
   });
 }
 
-// Most recent session's completed sets for an exercise, used to prefill the next session.
-async function lastSets(exerciseId: string) {
-  const done = (await db.sessionSets.where("exerciseId").equals(exerciseId).toArray()).filter((s) => s.done);
-  if (done.length === 0) return [];
-  const sessions = await db.sessions.bulkGet([...new Set(done.map((s) => s.sessionId))]);
-  const latest = sessions.filter((s): s is Session => !!s).sort((a, b) => b.startedAt - a.startedAt)[0];
-  return latest ? done.filter((s) => s.sessionId === latest.id).sort((a, b) => a.setNumber - b.setNumber) : [];
+async function lastSets(exerciseId: string, beforeStartedAt = Number.POSITIVE_INFINITY) {
+  const completedSets = (await db.sessionSets.where("exerciseId").equals(exerciseId).toArray())
+    .filter((set) => set.done);
+  if (completedSets.length === 0) return [];
+
+  const sessions = await db.sessions.bulkGet([...new Set(completedSets.map((set) => set.sessionId))]);
+  const latestCompletedSession = sessions
+    .filter((candidate): candidate is Session =>
+      !!candidate && candidate.status !== "active" && candidate.startedAt < beforeStartedAt,
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)[0];
+
+  return latestCompletedSession
+    ? completedSets
+      .filter((set) => set.sessionId === latestCompletedSession.id)
+      .sort((a, b) => a.setNumber - b.setNumber)
+    : [];
+}
+
+export async function getPreviousSetsForSession(sessionId: string): Promise<Map<string, SessionSet>> {
+  const session = await db.sessions.get(sessionId);
+  if (!session) return new Map();
+
+  const currentSets = await db.sessionSets.where("sessionId").equals(sessionId).toArray();
+  const exerciseIds = [...new Set(currentSets.map((set) => set.exerciseId))];
+  const previousByExercise = await Promise.all(exerciseIds.map(async (exerciseId) => [
+    exerciseId,
+    await lastSets(exerciseId, session.startedAt),
+  ] as const));
+  const previousSets = new Map<string, SessionSet>();
+
+  for (const [exerciseId, history] of previousByExercise) {
+    const currentExerciseSets = currentSets.filter((set) => set.exerciseId === exerciseId);
+    for (const currentSet of currentExerciseSets) {
+      const previousSet = history[currentSet.setNumber - 1] ?? history[history.length - 1];
+      if (previousSet) previousSets.set(`${exerciseId}:${currentSet.setNumber}`, previousSet);
+    }
+  }
+
+  return previousSets;
 }
 
 export async function startSession(templateId: string): Promise<string> {
@@ -361,8 +394,12 @@ export async function startSession(templateId: string): Promise<string> {
           weight: isCardio ? 0 : target.weight > 0 ? target.weight : previousSet?.weight ?? 0,
           reps: isCardio ? 0 : target.reps || previousSet?.reps || 10,
           ...(isCardio && {
-            durationMinutes: target.durationMinutes ?? previousSet?.durationMinutes ?? 0,
-            distanceMiles: target.distanceMiles ?? previousSet?.distanceMiles ?? 0,
+            durationMinutes: target.durationMinutes !== undefined && target.durationMinutes > 0
+              ? target.durationMinutes
+              : previousSet?.durationMinutes ?? 0,
+            distanceMiles: target.distanceMiles !== undefined && target.distanceMiles > 0
+              ? target.distanceMiles
+              : previousSet?.distanceMiles ?? 0,
           }),
           setType: target.setType ?? "normal",
           done: false,

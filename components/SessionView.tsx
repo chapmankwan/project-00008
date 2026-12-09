@@ -8,6 +8,7 @@ import {
 	addExerciseToSession,
 	deleteSessionSet,
 	finishSession,
+	getPreviousSetsForSession,
 	patch,
 	removeExerciseFromSession,
 	removeSession,
@@ -96,21 +97,7 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	const sets = useLiveQuery(() => db.sessionSets.where("sessionId").equals(id).toArray(), [id], []);
 	const exercises = useLiveQuery(() => db.exercises.toArray(), [], []);
 	const restTimerStorageKey = `minifridge:rest-timer:${id}`;
-	const previousSets = useLiveQuery(async () => {
-		if (!session) return new Map<string, SessionSet>();
-
-		const previousSession = (await db.sessions
-			.where("startedAt")
-			.below(session.startedAt)
-			.reverse()
-			.toArray())
-			.find((candidate) => candidate.templateId === session.templateId);
-
-		if (!previousSession) return new Map<string, SessionSet>();
-
-		const priorSets = await db.sessionSets.where("sessionId").equals(previousSession.id).toArray();
-		return new Map(priorSets.map((set) => [`${set.exerciseId}:${set.setNumber}`, set]));
-	}, [id, session?.templateId, session?.startedAt], new Map<string, SessionSet>());
+	const previousSets = useLiveQuery(() => getPreviousSetsForSession(id), [id], new Map<string, SessionSet>());
 	const names = new Map(exercises.map((e) => [e.id, e.name]));
 	const exerciseTypes = new Map(exercises.map((e) => [e.id, e.type ?? "strength"]));
 	const unfinishedSets = sets.filter((set) => !set.done);
@@ -388,10 +375,11 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 							)}
 						</div>
 					)}
-					<div className={`mt-1 grid ${isCardio ? "grid-cols-[2rem_repeat(2,minmax(0,1fr))_2rem]" : "grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem]"} gap-2 px-0.5 text-[10px] leading-tight text-mono-400`}>
+					<div className="mt-1 grid grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem] gap-2 px-0.5 text-[10px] leading-tight text-mono-400">
 						<span className="text-center">{isCardio ? "Activity" : "Set"}</span>
 						{isCardio ? (
 							<>
+								<span className="pl-3">Prev</span>
 								<span className="pl-3">Duration (min)</span>
 								<span className="pl-3">Distance (mi)</span>
 							</>
@@ -405,13 +393,15 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 						<span aria-hidden="true" />
 					</div>
 					<ul className="mt-1 space-y-1">
-						{group.map((s) => (
+						{group.map((s) => {
+							const previous = previousSets.get(`${s.exerciseId}:${s.setNumber}`);
+							return (
 							<li key={s.id}>
 								<SwipeToDelete
 									label={`${isCardio ? "activity" : "set"} ${s.setNumber} of ${names.get(s.exerciseId) ?? "exercise"}`}
 									onDelete={() => void deleteSet(group, s)}
 								>
-									<div className={`grid ${isCardio ? "grid-cols-[2rem_repeat(2,minmax(0,1fr))_2rem]" : "grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem]"} items-center gap-2 p-0.5`}>
+									<div className="grid grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem] items-center gap-2 p-0.5">
 										{isCardio ? (
 											<span className="grid size-7 place-items-center rounded-md bg-mono-600 text-[10px] font-medium text-mono-100">
 												A{s.setNumber}
@@ -433,6 +423,16 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										)}
 										{isCardio ? (
 											<>
+												<span
+													className="whitespace-nowrap text-center text-[10px] text-mono-400"
+													aria-label={previous
+														? `Previous duration ${previous.durationMinutes ?? 0} minutes and distance ${previous.distanceMiles ?? 0} miles`
+														: "No previous activity"}
+												>
+													{previous
+														? `${previous.durationMinutes ?? 0}m / ${previous.distanceMiles ?? 0}mi`
+														: "—"}
+												</span>
 												<Num
 													label={`Activity ${s.setNumber} duration in minutes`}
 													hideLabel
@@ -451,12 +451,14 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										) : (
 											<>
 												<span
-													className="text-center text-xs text-mono-400"
-													aria-label={previousSets.get(`${s.exerciseId}:${s.setNumber}`)
-														? `Previous weight ${previousSets.get(`${s.exerciseId}:${s.setNumber}`)?.weight} pounds`
+													className="whitespace-nowrap text-center text-[10px] text-mono-400"
+													aria-label={previous
+														? `Previous weight ${previous.weight} pounds and ${previous.reps} reps`
 														: "No previous set"}
 												>
-													{previousSets.get(`${s.exerciseId}:${s.setNumber}`)?.weight ?? "—"}
+													{previous
+														? `${previous.weight}×${previous.reps}`
+														: "—"}
 												</span>
 												<Num label={`Set ${s.setNumber} weight`} hideLabel value={s.weight} onCommit={(v) => patch("sessionSets", s.id, { weight: v })} />
 												<Num label={`Set ${s.setNumber} reps`} hideLabel value={s.reps} onCommit={(v) => patch("sessionSets", s.id, { reps: Math.round(v) })} />
@@ -469,7 +471,8 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 									</div>
 								</SwipeToDelete>
 							</li>
-						))}
+							);
+						})}
 					</ul>
 					<div className="mt-2 flex gap-2">
 						<button
