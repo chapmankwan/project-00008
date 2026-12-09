@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
 	db,
@@ -19,16 +19,170 @@ import { acceptanceBtn, btn, baseBtn, Num, refusalBtn } from "./ui";
 import { SwipeToDelete } from "./swipe-to-delete";
 import clsx from "clsx";
 import { EllipsisVerticalIcon } from "@/app/icons";
-import { AddExercisesSheet, ExerciseActionsSheet, SettingSetTypeSheet } from "@/components";
+import { AddExercisesSheet, ExerciseActionsSheet, SettingSetTypeSheet, Sheet } from "@/components";
+
+type RestTimerState = {
+	durationSecondsByExercise: Record<string, number>;
+	activeTimer: { exerciseId: string | null; endsAt: number } | null;
+};
+
+const REST_TIMER_OFF: RestTimerState = { durationSecondsByExercise: {}, activeTimer: null };
+const REST_TIMER_MAX_SECONDS = 5 * 60;
+const REST_TIMER_STEP_SECONDS = 5;
+const REST_TIMER_ROW_HEIGHT = 44;
+const REST_TIMER_OPTIONS = [
+	0,
+	...Array.from(
+		{ length: (REST_TIMER_MAX_SECONDS - 10) / REST_TIMER_STEP_SECONDS + 1 },
+		(_, index) => 10 + index * REST_TIMER_STEP_SECONDS,
+	),
+];
+
+function isRestDuration(value: unknown): value is number {
+	return value === 0
+		|| (typeof value === "number"
+			&& Number.isInteger(value)
+			&& value >= 10
+			&& value <= REST_TIMER_MAX_SECONDS
+			&& (value - 10) % 5 === 0);
+}
+
+function isRestTimerState(value: unknown): value is RestTimerState {
+	if (!value || typeof value !== "object") return false;
+	const state = value as Record<string, unknown>;
+	const durations = state.durationSecondsByExercise;
+	const activeTimer = state.activeTimer;
+	const validActiveTimer = activeTimer === null
+		|| (typeof activeTimer === "object"
+			&& activeTimer !== null
+			&& "exerciseId" in activeTimer
+			&& "endsAt" in activeTimer
+			&& (activeTimer.exerciseId === null || typeof activeTimer.exerciseId === "string")
+			&& typeof activeTimer.endsAt === "number"
+			&& Number.isFinite(activeTimer.endsAt));
+	return Boolean(
+		durations
+		&& typeof durations === "object"
+		&& !Array.isArray(durations)
+		&& Object.values(durations).every(isRestDuration)
+		&& validActiveTimer,
+	);
+}
+
+function parseRestTimerState(value: unknown): RestTimerState | null {
+	if (isRestTimerState(value)) return value;
+	if (!value || typeof value !== "object") return null;
+
+	const previous = value as Record<string, unknown>;
+	if (!isRestDuration(previous.durationSeconds)) return null;
+	if (previous.endsAt !== null && (typeof previous.endsAt !== "number" || !Number.isFinite(previous.endsAt))) return null;
+
+	return {
+		durationSecondsByExercise: previous.durationSeconds === 0 ? {} : { "*": previous.durationSeconds },
+		activeTimer: previous.endsAt === null ? null : { exerciseId: null, endsAt: previous.endsAt },
+	};
+}
+
+function getRestDuration(state: RestTimerState, exerciseId: string) {
+	return state.durationSecondsByExercise[exerciseId] ?? state.durationSecondsByExercise["*"] ?? 0;
+}
+
+function formatRestDuration(seconds: number) {
+	const minutes = Math.floor(seconds / 60);
+	const remainingSeconds = seconds % 60;
+	if (minutes === 0) return `${seconds}s`;
+	return remainingSeconds === 0 ? `${minutes}m` : `${minutes}m ${remainingSeconds}s`;
+}
+
+function formatRestCountdown(seconds: number) {
+	const minutes = Math.floor(seconds / 60);
+	const remainingSeconds = seconds % 60;
+	return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
+}
+
+function RestDurationPicker({ durationSeconds, onChange }: {
+	durationSeconds: number;
+	onChange: (seconds: number) => void;
+}) {
+	const pickerRef = useRef<HTMLDivElement>(null);
+	const selectedIndex = Math.max(0, REST_TIMER_OPTIONS.indexOf(durationSeconds));
+
+	useEffect(() => {
+		pickerRef.current?.scrollTo({ top: selectedIndex * REST_TIMER_ROW_HEIGHT });
+	}, []);
+
+	function selectIndex(index: number) {
+		const nextIndex = Math.max(0, Math.min(REST_TIMER_OPTIONS.length - 1, index));
+		onChange(REST_TIMER_OPTIONS[nextIndex]);
+		pickerRef.current?.scrollTo({
+			top: nextIndex * REST_TIMER_ROW_HEIGHT,
+			behavior: "smooth",
+		});
+	}
+
+	return (
+		<div className="space-y-2">
+			<p className="text-sm text-mono-300">Choose rest duration</p>
+			<div className="relative h-[220px] overflow-hidden">
+				<div aria-hidden="true" className="pointer-events-none absolute inset-x-2 top-1/2 z-10 h-11 -translate-y-1/2 rounded-lg border border-lavender-400/40 bg-mono-700/60" />
+				<div
+					ref={pickerRef}
+					role="listbox"
+					aria-label="Rest timer duration"
+					aria-activedescendant={`rest-duration-${durationSeconds}`}
+					tabIndex={0}
+					onScroll={(event) => {
+						const index = Math.round(event.currentTarget.scrollTop / REST_TIMER_ROW_HEIGHT);
+						const nextDuration = REST_TIMER_OPTIONS[index];
+						if (nextDuration !== undefined && nextDuration !== durationSeconds) onChange(nextDuration);
+					}}
+					onKeyDown={(event) => {
+						if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+							event.preventDefault();
+							selectIndex(selectedIndex + (event.key === "ArrowDown" ? 1 : -1));
+						} else if (event.key === "Home" || event.key === "End") {
+							event.preventDefault();
+							selectIndex(event.key === "Home" ? 0 : REST_TIMER_OPTIONS.length - 1);
+						}
+					}}
+					className="relative z-0 h-full snap-y snap-mandatory overflow-y-auto overscroll-contain py-[88px] text-center"
+				>
+					<div aria-hidden="true" className="h-0" />
+					{REST_TIMER_OPTIONS.map((seconds, index) => (
+						<div
+							id={`rest-duration-${seconds}`}
+							key={seconds}
+							role="option"
+							aria-selected={seconds === durationSeconds}
+							onClick={() => selectIndex(index)}
+							className={clsx(
+								"flex h-11 shrink-0 snap-center cursor-pointer items-center justify-center text-base",
+								seconds === durationSeconds ? "font-semibold text-mono-100" : "text-mono-400",
+							)}
+						>
+							{seconds === 0 ? "Off" : formatRestDuration(seconds)}
+						</div>
+					))}
+					<div aria-hidden="true" className="h-0" />
+				</div>
+			</div>
+		</div>
+	);
+}
 
 export default function SessionView({ id, onBack }: { id: string; onBack: () => void }) {
 	const [setOptionsTarget, setSetOptionsTarget] = useState<SessionSet | null>(null);
 	const [exerciseAction, setExerciseAction] = useState<{ position: number; exerciseId: string; mode: "menu" | "replace" } | null>(null);
 	const [isAddingExercise, setIsAddingExercise] = useState(false);
+	const [restTimerExerciseId, setRestTimerExerciseId] = useState<string | null>(null);
 	const [now, setNow] = useState(() => Date.now());
+	const [restTimer, setRestTimer] = useState<RestTimerState>(REST_TIMER_OFF);
+	const [restTimerReadyKey, setRestTimerReadyKey] = useState<string | null>(null);
+	const [restTimerError, setRestTimerError] = useState<string | null>(null);
 	const session = useLiveQuery(() => db.sessions.get(id), [id]);
 	const sets = useLiveQuery(() => db.sessionSets.where("sessionId").equals(id).toArray(), [id], []);
 	const exercises = useLiveQuery(() => db.exercises.toArray(), [], []);
+	const restTimerStorageKey = `minifridge:rest-timer:${id}`;
 	const previousSets = useLiveQuery(async () => {
 		if (!session) return new Map<string, SessionSet>();
 
@@ -48,12 +202,50 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	const exerciseTypes = new Map(exercises.map((e) => [e.id, e.type ?? "strength"]));
 	const unfinishedSets = sets.filter((set) => !set.done);
 	const isActiveSession = Boolean(session && session.status !== "completed");
+	const restTimerReady = restTimerReadyKey === restTimerStorageKey;
 	const canFinishSession = sets.length > 0 && unfinishedSets.length === 0;
+	const legacyTimerSet = restTimer.activeTimer?.exerciseId === null
+		? sets
+			.filter((set) => set.done && exerciseTypes.get(set.exerciseId) !== "cardio")
+			.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+		: undefined;
+	const activeRestExerciseId = restTimer.activeTimer
+		? restTimer.activeTimer.exerciseId ?? legacyTimerSet?.exerciseId ?? null
+		: null;
 
 	const groups = new Map<number, SessionSet[]>();
 	for (const s of [...sets].sort((a, b) => a.position - b.position || a.setNumber - b.setNumber)) {
 		groups.set(s.position, [...(groups.get(s.position) ?? []), s]);
 	}
+
+	useEffect(() => {
+		setRestTimerReadyKey(null);
+		setRestTimerError(null);
+		try {
+			const stored = window.localStorage.getItem(restTimerStorageKey);
+			if (stored === null) {
+				setRestTimer(REST_TIMER_OFF);
+			} else {
+				const parsed: unknown = JSON.parse(stored);
+				const restored = parseRestTimerState(parsed);
+				if (!restored) throw new Error("Invalid saved rest timer");
+				setRestTimer(restored);
+			}
+		} catch {
+			setRestTimer(REST_TIMER_OFF);
+			setRestTimerError("The saved rest timer could not be loaded and has been reset.");
+		}
+		setRestTimerReadyKey(restTimerStorageKey);
+	}, [restTimerStorageKey]);
+
+	useEffect(() => {
+		if (restTimerReadyKey !== restTimerStorageKey) return;
+		try {
+			window.localStorage.setItem(restTimerStorageKey, JSON.stringify(restTimer));
+		} catch {
+			setRestTimerError("The rest timer could not be saved on this device.");
+		}
+	}, [restTimer, restTimerReadyKey, restTimerStorageKey]);
 
 	useEffect(() => {
 		if (!session || session.status === "completed") return;
@@ -70,6 +262,27 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	const durationLabel = `${durationHours}h${durationMinutes}m${durationRemainderSeconds}s`;
 	const volume = sets.reduce((total, set) => total + (set.done ? set.weight * set.reps : 0), 0);
 	const volumeLabel = `${Math.round(volume).toLocaleString()} lbs`;
+	const restSecondsRemaining = restTimer.activeTimer === null
+		? null
+		: Math.max(0, Math.ceil((restTimer.activeTimer.endsAt - now) / 1000));
+
+	function setExerciseRestDuration(exerciseId: string, durationSeconds: number) {
+		setRestTimer((current) => {
+			return {
+				durationSecondsByExercise: {
+					...current.durationSecondsByExercise,
+					[exerciseId]: durationSeconds,
+				},
+				activeTimer: durationSeconds === 0 && current.activeTimer?.exerciseId === exerciseId
+					? null
+					: current.activeTimer,
+			};
+		});
+	}
+
+	function stopRestTimer() {
+		setRestTimer((current) => ({ ...current, activeTimer: null }));
+	}
 
 	async function addSet(group: SessionSet[]) {
 		const last = group[group.length - 1];
@@ -94,6 +307,17 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 
 	async function changeSetType(set: SessionSet, setType: NonNullable<SessionSet["setType"]>) {
 		await patch("sessionSets", set.id, { setType });
+	}
+
+	async function updateSetCompletion(set: SessionSet, isCardio: boolean, done: boolean) {
+		await patch("sessionSets", set.id, { done });
+		if (!done || isCardio || !isActiveSession || restTimerReadyKey !== restTimerStorageKey) return;
+		setRestTimer((current) => {
+			const durationSeconds = getRestDuration(current, set.exerciseId);
+			return durationSeconds > 0
+				? { ...current, activeTimer: { exerciseId: set.exerciseId, endsAt: Date.now() + durationSeconds * 1000 } }
+				: current;
+		});
 	}
 
 	function closeExerciseActions() {
@@ -192,11 +416,16 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				</div>
 			</div>
 
+			{isActiveSession && restTimerError && <p role="alert" className="shrink-0 text-center text-xs text-blush-300">{restTimerError}</p>}
+
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-mono-700">
 				{groups.size === 0 && <p className="text-mono-400">No sets or activities yet. Add an exercise to start your workout.</p>}
 				<div className="space-y-2">
 				{[...groups.values()].map((group) => {
 					const isCardio = exerciseTypes.get(group[0].exerciseId) === "cardio";
+					const exerciseId = group[0].exerciseId;
+					const exerciseName = names.get(exerciseId) ?? "Exercise";
+					const restDuration = getRestDuration(restTimer, exerciseId);
 					return (
 					<div key={`group-${group[0].position}`}>
 				<div className="p-3">
@@ -217,6 +446,33 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 							</button>
 						)}
 					</div>
+					{isActiveSession && !isCardio && (
+						<div className="mt-2 flex items-center gap-2">
+							<button
+								type="button"
+								aria-haspopup="dialog"
+								aria-label={`Rest timer for ${exerciseName}`}
+								disabled={!restTimerReady}
+								className={clsx(baseBtn, "flex w-36 max-w-[42%] shrink-0 items-center justify-between gap-2 text-sm")}
+								onClick={() => setRestTimerExerciseId(exerciseId)}
+							>
+								<span className="min-w-0 truncate">Rest timer</span>
+								<span className="shrink-0 tabular-nums">
+									{restDuration === 0 ? "Off" : formatRestDuration(restDuration)}
+								</span>
+							</button>
+							{activeRestExerciseId === exerciseId && restSecondsRemaining !== null && (
+								<div role="status" aria-live="polite" className="flex min-w-0 flex-1 items-center justify-end gap-2">
+									<span className="whitespace-nowrap text-sm font-medium tabular-nums">
+										{restSecondsRemaining === 0 ? "Rest complete" : formatRestCountdown(restSecondsRemaining)}
+									</span>
+									<button type="button" className={clsx(baseBtn, "shrink-0")} onClick={stopRestTimer}>
+										{restSecondsRemaining === 0 ? "Dismiss" : "Skip"}
+									</button>
+								</div>
+							)}
+						</div>
+					)}
 					<div className={`mt-1 grid ${isCardio ? "grid-cols-[2rem_repeat(2,minmax(0,1fr))_2rem]" : "grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem]"} gap-2 px-0.5 text-[10px] leading-tight text-mono-400`}>
 						<span className="text-center">{isCardio ? "Activity" : "Set"}</span>
 						{isCardio ? (
@@ -293,7 +549,7 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										)}
 										<input
 											type="checkbox" className="size-5 justify-self-center accent-lavender-500" aria-label={`${isCardio ? "Activity" : "Set"} ${s.setNumber} done`}
-											checked={s.done} onChange={(e) => patch("sessionSets", s.id, { done: e.target.checked })}
+											checked={s.done} onChange={(e) => void updateSetCompletion(s, isCardio, e.target.checked)}
 										/>
 									</div>
 								</SwipeToDelete>
@@ -361,6 +617,21 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					data={exercises}
 					routineOption={Boolean(session?.templateId)}
 				/>
+			)}
+			{restTimerExerciseId && (
+				<Sheet
+					title={`${names.get(restTimerExerciseId) ?? "Exercise"} rest timer`}
+					onClose={() => setRestTimerExerciseId(null)}
+				>
+					<div className="space-y-4">
+						<p className="text-sm text-mono-300">Automatically start this timer when you complete a strength set.</p>
+						<RestDurationPicker
+							durationSeconds={getRestDuration(restTimer, restTimerExerciseId)}
+							onChange={(durationSeconds) => setExerciseRestDuration(restTimerExerciseId, durationSeconds)}
+						/>
+						{restTimerError && <p role="alert" className="text-sm text-blush-300">{restTimerError}</p>}
+					</div>
+				</Sheet>
 			)}
 		</section>
 	);
