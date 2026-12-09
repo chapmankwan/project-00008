@@ -388,13 +388,15 @@ export async function removeSession(id: string) {
   });
 }
 
-export async function finishSession(id: string) {
-  await db.transaction("rw", [db.sessions, db.sessionSets, db.outbox], async () => {
+export async function finishSession(id: string): Promise<boolean> {
+  return db.transaction("rw", [db.sessions, db.sessionSets, db.outbox], async () => {
     const session = await db.sessions.get(id);
-    if (!session || session.status === "completed") return;
+    if (!session || session.status === "completed") return false;
 
     const finishedAt = Date.now();
     const currentSets = await db.sessionSets.where("sessionId").equals(id).toArray();
+    if (currentSets.length === 0 || currentSets.some((set) => !set.done)) return false;
+
     const completedSets = currentSets.filter((set) => set.done);
     const totalVolume = completedSets.reduce((total, set) => total + set.weight * set.reps, 0);
     const exerciseIds = [...new Set(completedSets.map((set) => set.exerciseId))];
@@ -436,6 +438,7 @@ export async function finishSession(id: string) {
       payload: updatedSession,
       ts: finishedAt,
     });
+    return true;
   });
 }
 

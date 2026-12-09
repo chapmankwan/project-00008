@@ -46,6 +46,9 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}, [id, session?.templateId, session?.startedAt], new Map<string, SessionSet>());
 	const names = new Map(exercises.map((e) => [e.id, e.name]));
 	const exerciseTypes = new Map(exercises.map((e) => [e.id, e.type ?? "strength"]));
+	const unfinishedSets = sets.filter((set) => !set.done);
+	const isActiveSession = Boolean(session && session.status !== "completed");
+	const canFinishSession = sets.length > 0 && unfinishedSets.length === 0;
 
 	const groups = new Map<number, SessionSet[]>();
 	for (const s of [...sets].sort((a, b) => a.position - b.position || a.setNumber - b.setNumber)) {
@@ -81,8 +84,7 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}
 
 	async function completeSession() {
-		await finishSession(id);
-		onBack();
+		if (await finishSession(id)) onBack();
 	}
 
 	async function deleteSet(group: SessionSet[], set: SessionSet) {
@@ -142,7 +144,17 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					{session && <p className="text-xs text-slate-400">{new Date(session.startedAt).toLocaleDateString()}</p>}
 				</div>
 				<div className="flex gap-2">
-					<button className={clsx(acceptanceBtn, "text-base")} onClick={completeSession}>Finish</button>
+					{isActiveSession && (
+						<button
+							type="button"
+							disabled={!canFinishSession}
+							aria-describedby={!canFinishSession ? "finish-session-help" : undefined}
+							className={clsx(acceptanceBtn, "text-base disabled:cursor-not-allowed disabled:opacity-40")}
+							onClick={completeSession}
+						>
+							Finish
+						</button>
+					)}
 					<button
 						type="button"
 						aria-label="Delete workout"
@@ -159,6 +171,13 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					</button>
 				</div>
 			</div>
+			{isActiveSession && !canFinishSession && (
+				<p id="finish-session-help" role="status" className="shrink-0 text-center text-xs text-mono-400">
+					{sets.length === 0
+						? "Add an exercise before finishing this workout."
+						: `There ${unfinishedSets.length === 1 ? "is" : "are"} ${unfinishedSets.length} unfinished ${unfinishedSets.length === 1 ? "set or activity" : "sets or activities"}. Complete or remove ${unfinishedSets.length === 1 ? "it" : "them"} before finishing.`}
+				</p>
+			)}
 			
 			<div className="shrink-0">
 				<div className="mt-1 grid grid-cols-3 gap-1 text-center text-[10px] leading-tight text-mono-400">
@@ -174,7 +193,7 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 			</div>
 
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-mono-700">
-				{groups.size === 0 && <p className="text-mono-400">This template had no exercises. Add some to the template, then start again.</p>}
+				{groups.size === 0 && <p className="text-mono-400">No sets or activities yet. Add an exercise to start your workout.</p>}
 				<div className="space-y-2">
 				{[...groups.values()].map((group) => {
 					const isCardio = exerciseTypes.get(group[0].exerciseId) === "cardio";
