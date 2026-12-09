@@ -475,7 +475,7 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 						<button
 							type="button"
 							disabled={session?.status === "completed"}
-							className={clsx(acceptanceBtn, "w-full text-base disabled:cursor-not-allowed disabled:opacity-40")}
+							className={clsx(baseBtn, "w-full text-base disabled:cursor-not-allowed disabled:opacity-40")}
 							onClick={() => addSet(group)}
 						>
 							{isCardio ? "Add activity" : "Add set"}
