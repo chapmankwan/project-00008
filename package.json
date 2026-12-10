@@ -8,6 +8,8 @@
   },
   "dependencies": {
     "@serwist/next": "^9.4.1",
+    "@supabase/ssr": "^0.8.0",
+    "@supabase/supabase-js": "~2.90.0",
     "clsx": "^2.1.1",
     "dexie": "^4.0.0",
     "dexie-react-hooks": "^1.1.7",
