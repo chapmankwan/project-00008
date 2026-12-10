@@ -57,6 +57,34 @@ function getExerciseSessions(summary: ExerciseSummary, sessionById: Map<string, 
         .sort((a, b) => (b.session.finishedAt ?? b.session.startedAt) - (a.session.finishedAt ?? a.session.startedAt));
 }
 
+function toLocalDateKey(timestamp: number) {
+    const date = new Date(timestamp);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function getHeatmapLevel(count: number) {
+    if (count === 0) return 0;
+    if (count === 1) return 1;
+    if (count <= 3) return 2;
+    if (count <= 5) return 3;
+    return 4;
+}
+
+const HEATMAP_COLORS = [
+    "bg-mono-600",
+    "bg-lavender-900",
+    "bg-lavender-700",
+    "bg-lavender-500",
+    "bg-lavender-300",
+];
+const HEATMAP_LEVEL_LABELS = [
+    "No workouts",
+    "1 workout",
+    "2 to 3 workouts",
+    "4 to 5 workouts",
+    "6 or more workouts",
+];
+
 export const ProfileView = () => {
     const sessions = useLiveQuery(
         () => db.sessions.orderBy("startedAt").reverse().toArray(),
@@ -147,6 +175,53 @@ export const ProfileView = () => {
             ? (summary.bestDistance ?? 0) > 0 || (summary.longestDuration ?? 0) > 0
             : (summary.bestWeight ?? 0) > 0)
         .slice(0, 6);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const currentWeekStart = new Date(today);
+    currentWeekStart.setDate(today.getDate() - today.getDay());
+    const firstWorkoutAt = completedSessions.reduce(
+        (earliest, session) => Math.min(earliest, session.finishedAt ?? session.startedAt),
+        Number.POSITIVE_INFINITY,
+    );
+    const firstWorkoutWeek = Number.isFinite(firstWorkoutAt) ? new Date(firstWorkoutAt) : null;
+    firstWorkoutWeek?.setHours(0, 0, 0, 0);
+    firstWorkoutWeek?.setDate(firstWorkoutWeek.getDate() - firstWorkoutWeek.getDay());
+
+    let heatmapWeekCount = 0;
+    if (firstWorkoutWeek) {
+        const weekCursor = new Date(currentWeekStart);
+        while (heatmapWeekCount < 12 && weekCursor >= firstWorkoutWeek) {
+            heatmapWeekCount++;
+            weekCursor.setDate(weekCursor.getDate() - 7);
+        }
+        heatmapWeekCount = Math.max(4, heatmapWeekCount);
+    }
+
+    const heatmapStart = new Date(currentWeekStart);
+    heatmapStart.setDate(currentWeekStart.getDate() - Math.max(0, heatmapWeekCount - 1) * 7);
+
+    const workoutCounts = new Map<string, number>();
+    for (const session of completedSessions) {
+        const key = toLocalDateKey(session.finishedAt ?? session.startedAt);
+        workoutCounts.set(key, (workoutCounts.get(key) ?? 0) + 1);
+    }
+
+    const heatmapWeeks = Array.from({ length: heatmapWeekCount }, (_, weekIndex) =>
+        Array.from({ length: 7 }, (_, dayIndex) => {
+            const date = new Date(heatmapStart);
+            date.setDate(heatmapStart.getDate() + (weekIndex * 7) + dayIndex);
+            const count = date > today ? 0 : (workoutCounts.get(toLocalDateKey(date.getTime())) ?? 0);
+            return { date, count };
+        }),
+    );
+
+    const heatmapMonthLabels = heatmapWeeks.map((week) => {
+        const monthStart = week.find((day) => day.date.getDate() === 1);
+        return monthStart
+            ? monthStart.date.toLocaleDateString(undefined, { month: "short" })
+            : "";
+    });
+    const heatmapWidth = `${(heatmapWeekCount / 12) * 100}%`;
 
     return (
         <section className="space-y-5">
@@ -170,6 +245,77 @@ export const ProfileView = () => {
                     <p className="mt-1 text-xl font-semibold tabular-nums">{formatDuration(totalDuration)}</p>
                 </div>
             </div>
+
+            <section className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-mono-300">Workout activity</h3>
+                    <div className="flex items-center gap-1 text-[10px] text-mono-400">
+                        <span>Less</span>
+                        {HEATMAP_COLORS.map((color, index) => (
+                            <span key={color} aria-label={HEATMAP_LEVEL_LABELS[index]} title={HEATMAP_LEVEL_LABELS[index]} className={`size-2.5 rounded-sm ${color}`} />
+                        ))}
+                        <span>More</span>
+                    </div>
+                </div>
+
+                {heatmapWeekCount === 0 ? (
+                    <div className="rounded-2xl border border-mono-500/30 bg-mono-700/60 p-4 text-center">
+                        <p className="text-sm text-mono-300">Complete a workout to start your activity calendar.</p>
+                    </div>
+                ) : (
+                    <div className="rounded-2xl border border-mono-500/30 bg-mono-700/70 p-3">
+                        <div className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2">
+                            <span aria-hidden="true" />
+                            <div
+                                className="grid w-full max-w-64 gap-x-1 text-[10px] leading-3 text-mono-400"
+                                style={{
+                                    width: heatmapWidth,
+                                    gridTemplateColumns: `repeat(${heatmapWeekCount}, minmax(0, 1fr))`,
+                                }}
+                            >
+                                {heatmapMonthLabels.map((label, index) => (
+                                    <span key={index} className="overflow-visible whitespace-nowrap">{label}</span>
+                                ))}
+                            </div>
+                            <div className="grid grid-rows-7 gap-y-1 text-[9px] leading-none text-mono-400">
+                                {["Sun", "", "Tue", "", "Thu", "", "Sat"].map((label, index) => (
+                                    <span key={index} className="flex items-center">{label}</span>
+                                ))}
+                            </div>
+                            <div
+                                role="grid"
+                                aria-label={`Workout activity over the last ${heatmapWeekCount} weeks`}
+                                className="grid w-full max-w-64 grid-flow-col grid-rows-7 gap-1"
+                                style={{
+                                    width: heatmapWidth,
+                                    gridTemplateColumns: `repeat(${heatmapWeekCount}, minmax(0, 1fr))`,
+                                }}
+                            >
+                                {heatmapWeeks.flatMap((week, weekIndex) =>
+                                    week.map(({ date, count }) => {
+                                        const isFuture = date > today;
+                                        const level = isFuture ? 0 : getHeatmapLevel(count);
+                                        const dateLabel = date.toLocaleDateString(undefined, {
+                                            month: "short",
+                                            day: "numeric",
+                                            year: "numeric",
+                                        });
+                                        return (
+                                            <span
+                                                key={`${weekIndex}-${date.toISOString()}`}
+                                                role="gridcell"
+                                                title={`${dateLabel}: ${count} ${count === 1 ? "workout" : "workouts"}`}
+                                                aria-label={`${dateLabel}: ${count} ${count === 1 ? "workout" : "workouts"}`}
+                                                className={`aspect-square w-full max-w-3.5 justify-self-center rounded-[3px] ${isFuture ? "bg-mono-800/40" : HEATMAP_COLORS[level]}`}
+                                            />
+                                        );
+                                    }),
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </section>
 
             <section className="space-y-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-mono-300">Personal records</h3>
