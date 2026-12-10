@@ -72,11 +72,47 @@ export default function App() {
     return (
         <main className="relative mx-auto flex h-dvh w-full flex-col overflow-hidden p-4">
             {view.kind !== "session" && (
-                <header className="flex shrink-0 items-center justify-between gap-3 pb-3">
-                    <div className="min-w-0">
-                        <h1 className="text-md font-semibold">minifridge</h1>
-                        <p role="status" className="text-xs tracking-tighter text-slate-400">
-                            <span className={online ? "text-green-400" : "text-red-400"}>{online ? "online" : "offline"}</span>, {pending} unsynced
+                <header className="flex shrink-0 items-center justify-between gap-3 pb-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                        <h1 className="shrink-0 text-md font-semibold">minifridge</h1>
+                        <p
+                            role="status"
+                            aria-label={`${online ? "Online" : "Offline"}; ${pending > 0 ? `${pending} unsynced changes` : "all changes synced"}`}
+                            title={`${online ? "Online" : "Offline"} · ${pending > 0 ? `${pending} unsynced` : "synced"}`}
+                            className="flex shrink-0 items-center gap-1 text-slate-400"
+                        >
+                            <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                className={`size-4 ${online ? "text-green-400" : "text-red-400"}`}
+                            >
+                                <path d="M2.5 8.8a15 15 0 0 1 19 0M5.5 12a10 10 0 0 1 13 0m-10 3.2a5 5 0 0 1 7 0" />
+                                <circle cx="12" cy="18.5" r="1" fill="currentColor" stroke="none" />
+                                {!online && <path d="m3 3 18 18" />}
+                            </svg>
+                            <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                className="size-4"
+                            >
+                                <path d="M7 18h10a4 4 0 0 0 .3-8A5.5 5.5 0 0 0 7 8.5 4 4 0 0 0 7 18Z" />
+                                {pending > 0
+                                    ? <path d="M12 15v-5m-2 2 2-2 2 2" />
+                                    : <path d="m9.5 13.5 1.7 1.7 3.3-3.5" />}
+                            </svg>
+                            {pending > 0 && (
+                                <span aria-hidden="true" className="text-[10px] tabular-nums">{pending}</span>
+                            )}
                         </p>
                     </div>
                     {activeSession && (
