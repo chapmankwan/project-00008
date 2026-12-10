@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getSyncError, subscribeToSyncErrors } from "@/lib/sync";
 import { acceptanceBtn, baseBtn, simpleInput } from "@/components/ui";
 
 function getErrorMessage(error: unknown, fallback: string) {
@@ -17,6 +18,11 @@ export function AccountPanel() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
+    const [syncError, setSyncError] = useState(getSyncError);
+
+    useEffect(() => {
+        return subscribeToSyncErrors(() => setSyncError(getSyncError()));
+    }, []);
 
     useEffect(() => {
         let isMounted = true;
@@ -114,7 +120,7 @@ export function AccountPanel() {
             <div>
                 <h2 className="font-semibold">Account</h2>
                 <p className="mt-1 text-xs text-mono-300">
-                    Account sign-in is ready; workout data remains on this device until cross-device sync is added.
+                    Signed-in workouts sync across devices when online. The app remains usable offline.
                 </p>
             </div>
 
@@ -170,6 +176,9 @@ export function AccountPanel() {
             )}
             {errorMessage && client && (
                 <p role="alert" className="text-sm text-blush-300">{errorMessage}</p>
+            )}
+            {syncError && (
+                <p role="alert" className="text-sm text-blush-300">Sync paused: {syncError}</p>
             )}
         </section>
     );

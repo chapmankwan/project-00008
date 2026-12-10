@@ -1,9 +1,11 @@
 import Dexie, { type EntityTable } from "dexie";
 import exerciseCatalog from "./exercises.json";
 import type { SetType } from "./set-types";
+import type { SyncTableName } from "./sync-protocol";
 
-export type TableName = "exercises" | "templates" | "templateExercises" | "sessions" | "sessionSets";
+export type TableName = SyncTableName;
 type Rec = { id: string } & Record<string, unknown>;
+export type SyncMetadata = { key: string; value: string };
 
 export type ExerciseType = "strength" | "cardio";
 export type Exercise = {
@@ -71,6 +73,7 @@ class WorkoutDB extends Dexie {
   sessions!: EntityTable<Session, "id">;
   sessionSets!: EntityTable<SessionSet, "id">;
   outbox!: EntityTable<OutboxItem, "seq">;
+  syncMetadata!: EntityTable<SyncMetadata, "key">;
 
   constructor() {
     super("workout-pwa");
@@ -84,6 +87,10 @@ class WorkoutDB extends Dexie {
     this.version(3).stores({
       exercises: "id, name", templates: "id, name", templateExercises: "id, templateId", outbox: "++seq",
       sessions: "id, startedAt", sessionSets: "id, sessionId, exerciseId",
+    });
+    this.version(4).stores({
+      exercises: "id, name", templates: "id, name", templateExercises: "id, templateId", outbox: "++seq",
+      sessions: "id, startedAt", sessionSets: "id, sessionId, exerciseId", syncMetadata: "key",
     });
   }
 }
