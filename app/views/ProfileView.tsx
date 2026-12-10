@@ -28,6 +28,35 @@ function getSessionVolume(
         0);
 }
 
+type ExerciseSummary = {
+    exerciseId: string;
+    name: string;
+    isCardio: boolean;
+    recordDate?: number;
+    sets: SessionSet[];
+    bestWeight?: number;
+    bestReps?: number;
+    bestDistance?: number;
+    longestDuration?: number;
+};
+
+function getExerciseSessions(summary: ExerciseSummary, sessionById: Map<string, Session>) {
+    const groups = new Map<string, SessionSet[]>();
+    for (const set of summary.sets) {
+        const exerciseSets = groups.get(set.sessionId) ?? [];
+        exerciseSets.push(set);
+        groups.set(set.sessionId, exerciseSets);
+    }
+
+    return [...groups.entries()]
+        .map(([sessionId, exerciseSets]) => ({
+            session: sessionById.get(sessionId),
+            exerciseSets,
+        }))
+        .filter((item): item is { session: Session; exerciseSets: SessionSet[] } => !!item.session)
+        .sort((a, b) => (b.session.finishedAt ?? b.session.startedAt) - (a.session.finishedAt ?? a.session.startedAt));
+}
+
 export const ProfileView = () => {
     const sessions = useLiveQuery(
         () => db.sessions.orderBy("startedAt").reverse().toArray(),
@@ -49,6 +78,75 @@ export const ProfileView = () => {
         0,
     );
     const recentSessions = completedSessions.slice(0, 10);
+    const completedSessionIds = new Set(completedSessions.map((session) => session.id));
+    const completedSets = sets.filter((set) => set.done && completedSessionIds.has(set.sessionId));
+    const sessionById = new Map(completedSessions.map((session) => [session.id, session]));
+    const exerciseHistory = new Map<string, SessionSet[]>();
+
+    for (const set of completedSets) {
+        const history = exerciseHistory.get(set.exerciseId) ?? [];
+        history.push(set);
+        exerciseHistory.set(set.exerciseId, history);
+    }
+
+    const exerciseSummaries: ExerciseSummary[] = [...exerciseHistory.entries()]
+        .map(([exerciseId, exerciseSets]) => {
+            const exercise = exercises.find((item) => item.id === exerciseId);
+            const isCardio = exercise?.type === "cardio";
+            const sortedSets = exerciseSets
+                .slice()
+                .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+
+            if (isCardio) {
+                const bestDistance = exerciseSets.reduce((best, set) =>
+                    set.distanceMiles !== undefined ? Math.max(best, set.distanceMiles) : best,
+                0);
+                const longestDuration = exerciseSets.reduce((best, set) =>
+                    set.durationMinutes !== undefined ? Math.max(best, set.durationMinutes) : best,
+                0);
+                const bestSet = exerciseSets
+                    .filter((set) => (set.distanceMiles ?? 0) === bestDistance)
+                    .sort((a, b) => (b.durationMinutes ?? 0) - (a.durationMinutes ?? 0))[0];
+                const recordDate = bestSet ? sessionById.get(bestSet.sessionId)?.finishedAt
+                    ?? sessionById.get(bestSet.sessionId)?.startedAt
+                    : undefined;
+
+                return {
+                    exerciseId,
+                    name: exercise?.name ?? "Unknown exercise",
+                    isCardio,
+                    bestDistance,
+                    longestDuration,
+                    recordDate,
+                    sets: sortedSets,
+                };
+            }
+
+            const bestWeight = exerciseSets.reduce((best, set) => Math.max(best, set.weight), 0);
+            const bestSet = exerciseSets
+                .filter((set) => set.weight === bestWeight)
+                .sort((a, b) => b.reps - a.reps)[0];
+            const recordDate = bestSet ? sessionById.get(bestSet.sessionId)?.finishedAt
+                ?? sessionById.get(bestSet.sessionId)?.startedAt
+                : undefined;
+
+            return {
+                exerciseId,
+                name: exercise?.name ?? "Unknown exercise",
+                isCardio,
+                bestWeight,
+                bestReps: bestSet?.reps ?? 0,
+                recordDate,
+                sets: sortedSets,
+            };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+    const personalRecords = exerciseSummaries
+        .filter((summary) => summary.isCardio
+            ? (summary.bestDistance ?? 0) > 0 || (summary.longestDuration ?? 0) > 0
+            : (summary.bestWeight ?? 0) > 0)
+        .slice(0, 6);
 
     return (
         <section className="space-y-5">
@@ -72,6 +170,133 @@ export const ProfileView = () => {
                     <p className="mt-1 text-xl font-semibold tabular-nums">{formatDuration(totalDuration)}</p>
                 </div>
             </div>
+
+            <section className="space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-mono-300">Personal records</h3>
+
+                {personalRecords.length === 0 ? (
+                    <div className="rounded-2xl border border-mono-500/30 bg-mono-700/60 p-4 text-center">
+                        <p className="text-sm text-mono-300">Complete a strength or cardio exercise to set a record.</p>
+                    </div>
+                ) : (
+                    <ul className="grid grid-cols-2 gap-2">
+                        {personalRecords.map((summary) => (
+                            <li key={summary.exerciseId} className="rounded-2xl border border-mono-500/30 bg-mono-700/70 p-3">
+                                <p className="truncate text-sm font-medium">{summary.name}</p>
+                                {summary.isCardio ? (
+                                    <p className="mt-1 text-lg font-semibold text-lavender-300 tabular-nums">
+                                        {summary.bestDistance ?? 0} mi
+                                    </p>
+                                ) : (
+                                    <p className="mt-1 text-lg font-semibold text-lavender-300 tabular-nums">
+                                        {summary.bestWeight ?? 0} lbs × {summary.bestReps ?? 0}
+                                    </p>
+                                )}
+                                <p className="mt-1 text-[10px] text-mono-400">
+                                    {summary.recordDate
+                                        ? new Date(summary.recordDate).toLocaleDateString(undefined, {
+                                            month: "short",
+                                            day: "numeric",
+                                            year: "numeric",
+                                        })
+                                        : "No date"}
+                                </p>
+                                {summary.isCardio && (
+                                    <p className="mt-0.5 text-xs text-mono-300">
+                                        {summary.longestDuration ?? 0} min longest
+                                    </p>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </section>
+
+            <section className="space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-mono-300">Exercise history</h3>
+
+                {exerciseSummaries.length === 0 ? (
+                    <div className="rounded-2xl border border-mono-500/30 bg-mono-700/60 p-4 text-center">
+                        <p className="text-sm text-mono-300">Your exercise history will appear after a workout is finished.</p>
+                    </div>
+                ) : (
+                    <ul className="space-y-2">
+                        {exerciseSummaries.map((summary) => {
+                            const exerciseSessions = getExerciseSessions(summary, sessionById);
+                            return (
+                                <li key={summary.exerciseId}>
+                                    <details className="rounded-2xl border border-mono-500/30 bg-mono-700/70 open:bg-mono-700/90">
+                                        <summary className="cursor-pointer list-none px-4 py-3">
+                                            <div className="flex items-center justify-between gap-3">
+                                                <div className="min-w-0">
+                                                    <p className="truncate font-medium">{summary.name}</p>
+                                                    <p className="mt-0.5 text-xs text-mono-400">
+                                                        {exerciseSessions.length} {exerciseSessions.length === 1 ? "workout" : "workouts"}
+                                                    </p>
+                                                </div>
+                                                {summary.isCardio ? (
+                                                    <span className="shrink-0 text-right text-sm text-lavender-300 tabular-nums">
+                                                        {summary.bestDistance ?? 0} mi best
+                                                    </span>
+                                                ) : (
+                                                    <span className="shrink-0 text-right text-sm text-lavender-300 tabular-nums">
+                                                        {summary.bestWeight ?? 0} lbs best
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </summary>
+                                        <div className="border-t border-mono-500/20 px-4 py-2">
+                                            {exerciseSessions.slice(0, 10).map(({ session, exerciseSets }) => {
+                                                if (summary.isCardio) {
+                                                    const bestDistance = exerciseSets.reduce((best, set) =>
+                                                        Math.max(best, set.distanceMiles ?? 0), 0);
+                                                    const longestDuration = exerciseSets.reduce((best, set) =>
+                                                        Math.max(best, set.durationMinutes ?? 0), 0);
+                                                    return (
+                                                        <div key={session.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                                                            <div className="min-w-0">
+                                                                <p className="truncate">{session.name}</p>
+                                                                <p className="text-xs text-mono-400">
+                                                                    {new Date(session.finishedAt ?? session.startedAt).toLocaleDateString()}
+                                                                </p>
+                                                            </div>
+                                                            <span className="shrink-0 text-right text-mono-200 tabular-nums">
+                                                                {bestDistance} mi · {longestDuration} min
+                                                            </span>
+                                                        </div>
+                                                    );
+                                                }
+
+                                                const bestWeight = exerciseSets.reduce((best, set) =>
+                                                    Math.max(best, set.weight), 0);
+                                                const bestReps = exerciseSets
+                                                    .filter((set) => set.weight === bestWeight)
+                                                    .reduce((best, set) => Math.max(best, set.reps), 0);
+                                                const volume = exerciseSets.reduce((total, set) =>
+                                                    total + set.weight * set.reps, 0);
+                                                return (
+                                                    <div key={session.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                                                        <div className="min-w-0">
+                                                            <p className="truncate">{session.name}</p>
+                                                            <p className="text-xs text-mono-400">
+                                                                {new Date(session.finishedAt ?? session.startedAt).toLocaleDateString()}
+                                                            </p>
+                                                        </div>
+                                                        <span className="shrink-0 text-right tabular-nums">
+                                                            <span className="block text-mono-200">{bestWeight} lbs × {bestReps}</span>
+                                                            <span className="block text-xs text-mono-400">{volume.toLocaleString()} lbs volume</span>
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </details>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+            </section>
 
             <section className="space-y-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-mono-300">Recent workouts</h3>
