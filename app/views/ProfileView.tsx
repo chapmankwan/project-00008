@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, type Session, type SessionSet } from "@/lib/db";
+import { AccountPanel } from "@/components/AccountPanel";
 
 function formatDuration(seconds = 0) {
     const hours = Math.floor(seconds / 3600);
@@ -366,6 +367,8 @@ export const ProfileView = () => {
                 <h2 className="text-lg font-semibold">Profile</h2>
                 <p className="mt-1 text-sm text-mono-300">Your completed workout totals</p>
             </header>
+
+            <AccountPanel />
 
             <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-2xl border border-mono-500/30 bg-mono-700/70 p-3 text-center">
