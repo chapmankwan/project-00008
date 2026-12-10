@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { db, put, type Exercise, type ExerciseType } from "@/lib/db";
+import { patch, put, type Exercise, type ExerciseType } from "@/lib/db";
 import { baseBtn, simpleInput } from "@/components/ui";
 import { Sheet } from "./index";
 
@@ -35,7 +35,12 @@ export function AddExercisesSheet({
   const [customName, setCustomName] = useState("");
   const [primaryMuscles, setPrimaryMuscles] = useState("");
   const [secondaryMuscles, setSecondaryMuscles] = useState("");
+  const [customMachineType, setCustomMachineType] = useState("");
   const [exerciseType, setExerciseType] = useState<ExerciseType>("strength");
+  const [editingMachineTypeId, setEditingMachineTypeId] = useState<string | null>(null);
+  const [machineTypeDraft, setMachineTypeDraft] = useState("");
+  const [savingMachineType, setSavingMachineType] = useState(false);
+  const [machineTypeError, setMachineTypeError] = useState<string | null>(null);
   const [updateRoutine, setUpdateRoutine] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -46,7 +51,7 @@ export function AddExercisesSheet({
   const normalizedSearch = search.trim().toLocaleLowerCase();
   const excluded = new Set(excludeIds);
   const filteredExercises = exercises.filter((exercise) => !excluded.has(exercise.id)).filter((exercise) =>
-    `${exercise.name} ${exercise.muscle}`.toLocaleLowerCase().includes(normalizedSearch),
+    `${exercise.name} ${exercise.muscle} ${exercise.machineType ?? ""}`.toLocaleLowerCase().includes(normalizedSearch),
   );
 
   function toggleExercise(exerciseId: string, checked: boolean) {
@@ -68,6 +73,7 @@ export function AddExercisesSheet({
       name,
       muscle: muscles,
       type: exerciseType,
+      machineType: customMachineType.trim() || undefined,
       updatedAt: Date.now(),
     };
     await put("exercises", exercise);
@@ -78,8 +84,35 @@ export function AddExercisesSheet({
     setCustomName("");
     setPrimaryMuscles("");
     setSecondaryMuscles("");
+    setCustomMachineType("");
     setExerciseType("strength");
     setCreating(false);
+  }
+
+  function startEditingMachineType(exercise: Exercise) {
+    setEditingMachineTypeId(exercise.id);
+    setMachineTypeDraft(exercise.machineType ?? "");
+    setMachineTypeError(null);
+  }
+
+  async function saveMachineType(exercise: Exercise, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingMachineType) return;
+
+    const machineType = machineTypeDraft.trim() || undefined;
+    setSavingMachineType(true);
+    setMachineTypeError(null);
+    try {
+      await patch("exercises", exercise.id, { machineType });
+      setExercises((current) => current.map((item) =>
+        item.id === exercise.id ? { ...item, machineType } : item,
+      ));
+      setEditingMachineTypeId(null);
+    } catch (error) {
+      setMachineTypeError(error instanceof Error ? error.message : "Unable to save machine type.");
+    } finally {
+      setSavingMachineType(false);
+    }
   }
 
   async function submit(closeSheet: () => void) {
@@ -146,6 +179,15 @@ export function AddExercisesSheet({
               className={simpleInput}
             />
             <label className="flex flex-col gap-1 text-xs text-mono-400">
+              <span>Machine type / setup (optional)</span>
+              <input
+                value={customMachineType}
+                onChange={(event) => setCustomMachineType(event.target.value)}
+                placeholder="e.g. Life Fitness dual pulley"
+                className={simpleInput}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-mono-400">
               <span>Exercise type</span>
               <select
                 value={exerciseType}
@@ -178,23 +220,66 @@ export function AddExercisesSheet({
         <ul className="flex flex-col">
           {filteredExercises.map((exercise) => (
             <li key={exercise.id} className="touch-manipulation border-b border-mono-500/30 last:border-b-0 bg-mono-700/60 p-3">
-              <label className="flex min-h-8 cursor-pointer touch-manipulation items-center gap-3">
-                <input
-                  type="checkbox"
-                  name="exercise"
-                  value={exercise.id}
-                  checked={selectedExercises.includes(exercise.id)}
-                  onChange={(event) => toggleExercise(exercise.id, event.target.checked)}
-                  className="size-5 shrink-0 cursor-pointer rounded border-mono-500/30 bg-mono-700/60 text-lavender-400 focus:ring-lavender-300"
-                />
-                <span className="min-w-0 flex-1 text-base text-mono-200">{exercise.name}</span>
-                <span className="ml-auto flex max-w-[40%] shrink-0 flex-col items-end gap-1">
-                  <span className="rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
-                    {exercise.type === "cardio" ? "Cardio" : "Strength"}
+              <div className="flex items-center gap-2">
+                <label className="flex min-h-8 min-w-0 flex-1 cursor-pointer touch-manipulation items-center gap-3">
+                  <input
+                    type="checkbox"
+                    name="exercise"
+                    value={exercise.id}
+                    checked={selectedExercises.includes(exercise.id)}
+                    onChange={(event) => toggleExercise(exercise.id, event.target.checked)}
+                    className="size-5 shrink-0 cursor-pointer rounded border-mono-500/30 bg-mono-700/60 text-lavender-400 focus:ring-lavender-300"
+                  />
+                  <span className="min-w-0 flex-1 text-base text-mono-200">{exercise.name}</span>
+                  <span className="ml-auto flex max-w-[40%] shrink-0 flex-col items-end gap-1">
+                    <span className="rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
+                      {exercise.type === "cardio" ? "Cardio" : "Strength"}
+                    </span>
+                    <span className="max-w-full wrap-break-word text-right text-xs text-mono-400">{exercise.muscle}</span>
+                    {exercise.machineType && (
+                      <span className="max-w-full wrap-break-word text-right text-xs text-lavender-200">
+                        Machine: {exercise.machineType}
+                      </span>
+                    )}
                   </span>
-                  <span className="max-w-full wrap-break-word text-right text-xs text-mono-400">{exercise.muscle}</span>
-                </span>
-              </label>
+                </label>
+                <button
+                  type="button"
+                  aria-label={`Set machine type for ${exercise.name}`}
+                  className="shrink-0 text-xs text-lavender-300 underline underline-offset-2"
+                  onClick={() => startEditingMachineType(exercise)}
+                >
+                  Machine
+                </button>
+              </div>
+              {editingMachineTypeId === exercise.id && (
+                <form onSubmit={(event) => void saveMachineType(exercise, event)} className="mt-2 flex flex-col gap-2">
+                  <label className="flex flex-col gap-1 text-xs text-mono-400">
+                    <span>Machine type / setup</span>
+                    <input
+                      autoFocus
+                      value={machineTypeDraft}
+                      onChange={(event) => setMachineTypeDraft(event.target.value)}
+                      placeholder="e.g. Life Fitness dual pulley"
+                      className={simpleInput}
+                    />
+                  </label>
+                  {machineTypeError && <p role="alert" className="text-xs text-blush-300">{machineTypeError}</p>}
+                  <div className="flex gap-2">
+                    <button type="submit" disabled={savingMachineType} className={`${baseBtn} flex-1 disabled:opacity-40`}>
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingMachineType}
+                      className={`${baseBtn} flex-1 disabled:opacity-40`}
+                      onClick={() => setEditingMachineTypeId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
             </li>
           ))}
         </ul>

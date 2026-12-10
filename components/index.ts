@@ -5,3 +5,5 @@ export * from "./swipe-to-delete";
 export * from "./sheet/index";
 export * from "./sheet/add-exercises";
 export * from "./sheet/setting-set-type";
+export * from "./sheet/exercise-actions";
+export * from "./sheet/rest-timer";

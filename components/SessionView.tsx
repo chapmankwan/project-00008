@@ -4,11 +4,12 @@ import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
 	db,
+	addSessionSet,
 	addExerciseToSession,
+	deleteSessionSet,
 	finishSession,
+	getPreviousSetsForSession,
 	patch,
-	put,
-	remove,
 	removeExerciseFromSession,
 	removeSession,
 	replaceSessionExercise,
@@ -19,38 +20,132 @@ import { acceptanceBtn, btn, baseBtn, Num, refusalBtn } from "./ui";
 import { SwipeToDelete } from "./swipe-to-delete";
 import clsx from "clsx";
 import { EllipsisVerticalIcon } from "@/app/icons";
-import { AddExercisesSheet, SettingSetTypeSheet, Sheet } from "@/components";
+import { AddExercisesSheet, ExerciseActionsSheet, formatRestDuration, REST_TIMER_MAX_SECONDS, RestTimerSheet, SettingSetTypeSheet } from "@/components";
+
+type RestTimerState = {
+	durationSecondsByExercise: Record<string, number>;
+	activeTimer: { exerciseId: string | null; endsAt: number } | null;
+};
+
+const REST_TIMER_OFF: RestTimerState = { durationSecondsByExercise: {}, activeTimer: null };
+
+function isRestDuration(value: unknown): value is number {
+	return value === 0
+		|| (typeof value === "number"
+			&& Number.isInteger(value)
+			&& value >= 10
+			&& value <= REST_TIMER_MAX_SECONDS
+			&& (value - 10) % 5 === 0);
+}
+
+function isRestTimerState(value: unknown): value is RestTimerState {
+	if (!value || typeof value !== "object") return false;
+	const state = value as Record<string, unknown>;
+	const durations = state.durationSecondsByExercise;
+	const activeTimer = state.activeTimer;
+	const validActiveTimer = activeTimer === null
+		|| (typeof activeTimer === "object"
+			&& activeTimer !== null
+			&& "exerciseId" in activeTimer
+			&& "endsAt" in activeTimer
+			&& (activeTimer.exerciseId === null || typeof activeTimer.exerciseId === "string")
+			&& typeof activeTimer.endsAt === "number"
+			&& Number.isFinite(activeTimer.endsAt));
+	return Boolean(
+		durations
+		&& typeof durations === "object"
+		&& !Array.isArray(durations)
+		&& Object.values(durations).every(isRestDuration)
+		&& validActiveTimer,
+	);
+}
+
+function parseRestTimerState(value: unknown): RestTimerState | null {
+	if (isRestTimerState(value)) return value;
+	if (!value || typeof value !== "object") return null;
+
+	const previous = value as Record<string, unknown>;
+	if (!isRestDuration(previous.durationSeconds)) return null;
+	if (previous.endsAt !== null && (typeof previous.endsAt !== "number" || !Number.isFinite(previous.endsAt))) return null;
+
+	return {
+		durationSecondsByExercise: previous.durationSeconds === 0 ? {} : { "*": previous.durationSeconds },
+		activeTimer: previous.endsAt === null ? null : { exerciseId: null, endsAt: previous.endsAt },
+	};
+}
+
+function getRestDuration(state: RestTimerState, exerciseId: string) {
+	return state.durationSecondsByExercise[exerciseId] ?? state.durationSecondsByExercise["*"] ?? 0;
+}
+
+function formatRestCountdown(seconds: number) {
+	const minutes = Math.floor(seconds / 60);
+	const remainingSeconds = seconds % 60;
+	return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
+}
 
 export default function SessionView({ id, onBack }: { id: string; onBack: () => void }) {
 	const [setOptionsTarget, setSetOptionsTarget] = useState<SessionSet | null>(null);
 	const [exerciseAction, setExerciseAction] = useState<{ position: number; exerciseId: string; mode: "menu" | "replace" } | null>(null);
 	const [isAddingExercise, setIsAddingExercise] = useState(false);
+	const [restTimerExerciseId, setRestTimerExerciseId] = useState<string | null>(null);
 	const [now, setNow] = useState(() => Date.now());
+	const [restTimer, setRestTimer] = useState<RestTimerState>(REST_TIMER_OFF);
+	const [restTimerReadyKey, setRestTimerReadyKey] = useState<string | null>(null);
+	const [restTimerError, setRestTimerError] = useState<string | null>(null);
 	const session = useLiveQuery(() => db.sessions.get(id), [id]);
 	const sets = useLiveQuery(() => db.sessionSets.where("sessionId").equals(id).toArray(), [id], []);
 	const exercises = useLiveQuery(() => db.exercises.toArray(), [], []);
-	const previousSets = useLiveQuery(async () => {
-		if (!session) return new Map<string, SessionSet>();
-
-		const previousSession = (await db.sessions
-			.where("startedAt")
-			.below(session.startedAt)
-			.reverse()
-			.toArray())
-			.find((candidate) => candidate.templateId === session.templateId);
-
-		if (!previousSession) return new Map<string, SessionSet>();
-
-		const priorSets = await db.sessionSets.where("sessionId").equals(previousSession.id).toArray();
-		return new Map(priorSets.map((set) => [`${set.exerciseId}:${set.setNumber}`, set]));
-	}, [id, session?.templateId, session?.startedAt], new Map<string, SessionSet>());
+	const restTimerStorageKey = `minifridge:rest-timer:${id}`;
+	const previousSets = useLiveQuery(() => getPreviousSetsForSession(id), [id], new Map<string, SessionSet>());
 	const names = new Map(exercises.map((e) => [e.id, e.name]));
 	const exerciseTypes = new Map(exercises.map((e) => [e.id, e.type ?? "strength"]));
+	const unfinishedSets = sets.filter((set) => !set.done);
+	const isActiveSession = Boolean(session && session.status !== "completed");
+	const restTimerReady = restTimerReadyKey === restTimerStorageKey;
+	const canFinishSession = sets.length > 0 && unfinishedSets.length === 0;
+	const legacyTimerSet = restTimer.activeTimer?.exerciseId === null
+		? sets
+			.filter((set) => set.done && exerciseTypes.get(set.exerciseId) !== "cardio")
+			.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+		: undefined;
+	const activeRestExerciseId = restTimer.activeTimer
+		? restTimer.activeTimer.exerciseId ?? legacyTimerSet?.exerciseId ?? null
+		: null;
 
 	const groups = new Map<number, SessionSet[]>();
 	for (const s of [...sets].sort((a, b) => a.position - b.position || a.setNumber - b.setNumber)) {
 		groups.set(s.position, [...(groups.get(s.position) ?? []), s]);
 	}
+
+	useEffect(() => {
+		setRestTimerReadyKey(null);
+		setRestTimerError(null);
+		try {
+			const stored = window.localStorage.getItem(restTimerStorageKey);
+			if (stored === null) {
+				setRestTimer(REST_TIMER_OFF);
+			} else {
+				const parsed: unknown = JSON.parse(stored);
+				const restored = parseRestTimerState(parsed);
+				if (!restored) throw new Error("Invalid saved rest timer");
+				setRestTimer(restored);
+			}
+		} catch {
+			setRestTimer(REST_TIMER_OFF);
+			setRestTimerError("The saved rest timer could not be loaded and has been reset.");
+		}
+		setRestTimerReadyKey(restTimerStorageKey);
+	}, [restTimerStorageKey]);
+
+	useEffect(() => {
+		if (restTimerReadyKey !== restTimerStorageKey) return;
+		try {
+			window.localStorage.setItem(restTimerStorageKey, JSON.stringify(restTimer));
+		} catch {
+			setRestTimerError("The rest timer could not be saved on this device.");
+		}
+	}, [restTimer, restTimerReadyKey, restTimerStorageKey]);
 
 	useEffect(() => {
 		if (!session || session.status === "completed") return;
@@ -65,17 +160,35 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	const durationMinutes = Math.floor((elapsedSeconds % 3600) / 60);
 	const durationRemainderSeconds = elapsedSeconds % 60;
 	const durationLabel = `${durationHours}h${durationMinutes}m${durationRemainderSeconds}s`;
-	const volume = sets.reduce((total, set) => total + (set.done ? set.weight * set.reps : 0), 0);
+	const volume = sets.reduce((total, set) =>
+		total + (set.done && exerciseTypes.get(set.exerciseId) !== "cardio" ? set.weight * set.reps : 0), 0);
 	const volumeLabel = `${Math.round(volume).toLocaleString()} lbs`;
+	const restSecondsRemaining = restTimer.activeTimer === null
+		? null
+		: Math.max(0, Math.ceil((restTimer.activeTimer.endsAt - now) / 1000));
+
+	function setExerciseRestDuration(exerciseId: string, durationSeconds: number) {
+		setRestTimer((current) => {
+			return {
+				durationSecondsByExercise: {
+					...current.durationSecondsByExercise,
+					[exerciseId]: durationSeconds,
+				},
+				activeTimer: durationSeconds === 0 && current.activeTimer?.exerciseId === exerciseId
+					? null
+					: current.activeTimer,
+			};
+		});
+	}
+
+	function stopRestTimer() {
+		setRestTimer((current) => ({ ...current, activeTimer: null }));
+	}
 
 	async function addSet(group: SessionSet[]) {
 		const last = group[group.length - 1];
-		await put("sessionSets", {
-			id: crypto.randomUUID(), sessionId: id, exerciseId: last.exerciseId, position: last.position,
-			setNumber: last.setNumber + 1, weight: last.weight, reps: last.reps, done: false,
-			durationMinutes: last.durationMinutes, distanceMiles: last.distanceMiles,
-			setType: "normal",
-		});
+		if (!last || session?.status === "completed") return;
+		await addSessionSet(id, last.exerciseId, last.position);
 	}
 
 	async function deleteSession() {
@@ -85,22 +198,27 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}
 
 	async function completeSession() {
-		await finishSession(id);
-		onBack();
+		if (await finishSession(id)) onBack();
 	}
 
 	async function deleteSet(group: SessionSet[], set: SessionSet) {
-		await remove("sessionSets", set.id);
-		const remaining = group
-			.filter((item) => item.id !== set.id)
-			.sort((a, b) => a.setNumber - b.setNumber);
-		await Promise.all(remaining.map((item, index) =>
-			patch("sessionSets", item.id, { setNumber: index + 1 }),
-		));
+		if (session?.status === "completed") return;
+		await deleteSessionSet(id, set.position, set.id);
 	}
 
 	async function changeSetType(set: SessionSet, setType: NonNullable<SessionSet["setType"]>) {
 		await patch("sessionSets", set.id, { setType });
+	}
+
+	async function updateSetCompletion(set: SessionSet, isCardio: boolean, done: boolean) {
+		await patch("sessionSets", set.id, { done });
+		if (!done || isCardio || !isActiveSession || restTimerReadyKey !== restTimerStorageKey) return;
+		setRestTimer((current) => {
+			const durationSeconds = getRestDuration(current, set.exerciseId);
+			return durationSeconds > 0
+				? { ...current, activeTimer: { exerciseId: set.exerciseId, endsAt: Date.now() + durationSeconds * 1000 } }
+				: current;
+		});
 	}
 
 	function closeExerciseActions() {
@@ -108,9 +226,10 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	}
 
 	async function removeExercise(position: number) {
-		if (!window.confirm("Remove this exercise and its sets from this workout?")) return;
+		if (!window.confirm("Remove this exercise and its sets from this workout?")) return false;
 		await removeExerciseFromSession(id, position);
 		closeExerciseActions();
+		return true;
 	}
 
 	async function replaceExerciseWithSelection(exerciseIds: string[], updateRoutine: boolean) {
@@ -150,7 +269,17 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					{session && <p className="text-xs text-slate-400">{new Date(session.startedAt).toLocaleDateString()}</p>}
 				</div>
 				<div className="flex gap-2">
-					<button className={clsx(acceptanceBtn, "text-base")} onClick={completeSession}>Finish</button>
+					{isActiveSession && (
+						<button
+							type="button"
+							disabled={!canFinishSession}
+							aria-describedby={!canFinishSession ? "finish-session-help" : undefined}
+							className={clsx(acceptanceBtn, "text-base disabled:cursor-not-allowed disabled:opacity-40")}
+							onClick={completeSession}
+						>
+							Finish
+						</button>
+					)}
 					<button
 						type="button"
 						aria-label="Delete workout"
@@ -167,6 +296,13 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					</button>
 				</div>
 			</div>
+			{isActiveSession && !canFinishSession && (
+				<p id="finish-session-help" role="status" className="shrink-0 text-center text-xs text-mono-400">
+					{sets.length === 0
+						? "Add an exercise before finishing this workout."
+						: `There ${unfinishedSets.length === 1 ? "is" : "are"} ${unfinishedSets.length} unfinished ${unfinishedSets.length === 1 ? "set or activity" : "sets or activities"}. Complete or remove ${unfinishedSets.length === 1 ? "it" : "them"} before finishing.`}
+				</p>
+			)}
 			
 			<div className="shrink-0">
 				<div className="mt-1 grid grid-cols-3 gap-1 text-center text-[10px] leading-tight text-mono-400">
@@ -181,16 +317,30 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				</div>
 			</div>
 
+			{isActiveSession && restTimerError && !restTimerExerciseId && (
+				<p role="alert" className="shrink-0 text-center text-xs text-blush-300">{restTimerError}</p>
+			)}
+
 			<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-mono-700">
-				{groups.size === 0 && <p className="text-mono-400">This template had no exercises. Add some to the template, then start again.</p>}
+				{groups.size === 0 && <p className="text-mono-400">No sets or activities yet. Add an exercise to start your workout.</p>}
 				<div className="space-y-2">
 				{[...groups.values()].map((group) => {
 					const isCardio = exerciseTypes.get(group[0].exerciseId) === "cardio";
+					const exerciseId = group[0].exerciseId;
+					const exerciseName = names.get(exerciseId) ?? "Exercise";
+					const restDuration = getRestDuration(restTimer, exerciseId);
 					return (
 					<div key={`group-${group[0].position}`}>
 				<div className="p-3">
 					<div className="flex items-center justify-between gap-2">
-						<p className="min-w-0 flex-1 truncate font-medium">{names.get(group[0].exerciseId) ?? "Unknown exercise"}</p>
+						<div className="min-w-0 flex-1">
+							<p className="truncate font-medium">{names.get(group[0].exerciseId) ?? "Unknown exercise"}</p>
+							{group[0].machineType && (
+								<p className="truncate text-xs text-lavender-200">
+									Machine: {group[0].machineType}
+								</p>
+							)}
+						</div>
 						<span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
 							{isCardio ? "Cardio" : "Strength"}
 						</span>
@@ -206,10 +356,38 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 							</button>
 						)}
 					</div>
-					<div className={`mt-1 grid ${isCardio ? "grid-cols-[2rem_repeat(2,minmax(0,1fr))_2rem]" : "grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem]"} gap-2 px-0.5 text-[10px] leading-tight text-mono-400`}>
+					{isActiveSession && !isCardio && (
+						<div className="mt-2 flex items-center gap-2">
+							<button
+								type="button"
+								aria-haspopup="dialog"
+								aria-label={`Rest timer for ${exerciseName}`}
+								disabled={!restTimerReady}
+								className={clsx(baseBtn, "flex w-36 max-w-[42%] shrink-0 items-center justify-between gap-2 text-sm")}
+								onClick={() => setRestTimerExerciseId(exerciseId)}
+							>
+								<span className="min-w-0 truncate">Rest timer</span>
+								<span className="shrink-0 tabular-nums">
+									{restDuration === 0 ? "Off" : formatRestDuration(restDuration)}
+								</span>
+							</button>
+							{activeRestExerciseId === exerciseId && restSecondsRemaining !== null && (
+								<div role="status" aria-live="polite" className="flex min-w-0 flex-1 items-center justify-end gap-2">
+									<span className="whitespace-nowrap text-sm font-medium tabular-nums">
+										{restSecondsRemaining === 0 ? "Rest complete" : formatRestCountdown(restSecondsRemaining)}
+									</span>
+									<button type="button" className={clsx(baseBtn, "shrink-0")} onClick={stopRestTimer}>
+										{restSecondsRemaining === 0 ? "Dismiss" : "Skip"}
+									</button>
+								</div>
+							)}
+						</div>
+					)}
+					<div className="mt-1 grid grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem] gap-2 px-0.5 text-[10px] leading-tight text-mono-400">
 						<span className="text-center">{isCardio ? "Activity" : "Set"}</span>
 						{isCardio ? (
 							<>
+								<span className="pl-3">Prev</span>
 								<span className="pl-3">Duration (min)</span>
 								<span className="pl-3">Distance (mi)</span>
 							</>
@@ -223,13 +401,15 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 						<span aria-hidden="true" />
 					</div>
 					<ul className="mt-1 space-y-1">
-						{group.map((s) => (
-							<li key={s.id}>
+						{group.map((s) => {
+							const previous = previousSets.get(s.id);
+							return (
+							<li key={`${s.id}:${s.exerciseId}`}>
 								<SwipeToDelete
 									label={`${isCardio ? "activity" : "set"} ${s.setNumber} of ${names.get(s.exerciseId) ?? "exercise"}`}
 									onDelete={() => void deleteSet(group, s)}
 								>
-									<div className={`grid ${isCardio ? "grid-cols-[2rem_repeat(2,minmax(0,1fr))_2rem]" : "grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem]"} items-center gap-2 p-0.5`}>
+									<div className="grid grid-cols-[2rem_repeat(3,minmax(0,1fr))_2rem] items-center gap-2 p-0.5">
 										{isCardio ? (
 											<span className="grid size-7 place-items-center rounded-md bg-mono-600 text-[10px] font-medium text-mono-100">
 												A{s.setNumber}
@@ -251,6 +431,16 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										)}
 										{isCardio ? (
 											<>
+												<span
+													className="whitespace-nowrap text-center text-[10px] text-mono-400"
+													aria-label={previous
+														? `Previous duration ${previous.durationMinutes ?? 0} minutes and distance ${previous.distanceMiles ?? 0} miles`
+														: "No previous activity"}
+												>
+													{previous
+														? `${previous.durationMinutes ?? 0}m / ${previous.distanceMiles ?? 0}mi`
+														: "—"}
+												</span>
 												<Num
 													label={`Activity ${s.setNumber} duration in minutes`}
 													hideLabel
@@ -269,12 +459,14 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										) : (
 											<>
 												<span
-													className="text-center text-xs text-mono-400"
-													aria-label={previousSets.get(`${s.exerciseId}:${s.setNumber}`)
-														? `Previous weight ${previousSets.get(`${s.exerciseId}:${s.setNumber}`)?.weight} pounds`
+													className="whitespace-nowrap text-center text-[10px] text-mono-400"
+													aria-label={previous
+														? `Previous weight ${previous.weight} pounds and ${previous.reps} reps`
 														: "No previous set"}
 												>
-													{previousSets.get(`${s.exerciseId}:${s.setNumber}`)?.weight ?? "—"}
+													{previous
+														? `${previous.weight}×${previous.reps}`
+														: "—"}
 												</span>
 												<Num label={`Set ${s.setNumber} weight`} hideLabel value={s.weight} onCommit={(v) => patch("sessionSets", s.id, { weight: v })} />
 												<Num label={`Set ${s.setNumber} reps`} hideLabel value={s.reps} onCommit={(v) => patch("sessionSets", s.id, { reps: Math.round(v) })} />
@@ -282,15 +474,21 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 										)}
 										<input
 											type="checkbox" className="size-5 justify-self-center accent-lavender-500" aria-label={`${isCardio ? "Activity" : "Set"} ${s.setNumber} done`}
-											checked={s.done} onChange={(e) => patch("sessionSets", s.id, { done: e.target.checked })}
+											checked={s.done} onChange={(e) => void updateSetCompletion(s, isCardio, e.target.checked)}
 										/>
 									</div>
 								</SwipeToDelete>
 							</li>
-						))}
+							);
+						})}
 					</ul>
 					<div className="mt-2 flex gap-2">
-						<button className={clsx(acceptanceBtn, "w-full text-base")} onClick={() => addSet(group)}>
+						<button
+							type="button"
+							disabled={session?.status === "completed"}
+							className={clsx(baseBtn, "w-full text-base disabled:cursor-not-allowed disabled:opacity-40")}
+							onClick={() => addSet(group)}
+						>
 							{isCardio ? "Add activity" : "Add set"}
 						</button>
 					</div>
@@ -310,7 +508,6 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
         }
 				</div>
 			</div>
-			{/* This is temporary, we can use a generic sheet for content after */}
 			{setOptionsTarget && (
 				<SettingSetTypeSheet
 					title={`Set ${setOptionsTarget.setNumber} type`}
@@ -319,23 +516,12 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 				/>
 			)}
 			{exerciseAction?.mode === "menu" && (
-				<Sheet title={"temp"} onClose={closeExerciseActions}>
-					<h3 id="exercise-actions-title" className="font-semibold">{names.get(exerciseAction.exerciseId) ?? "Exercise"}</h3>
-					<button
-						type="button"
-						className="cursor-pointer min-h-11 w-full rounded-lg bg-mono-800 px-4 text-left hover:bg-mono-600"
-						onClick={() => setExerciseAction({ ...exerciseAction, mode: "replace" })}
-					>
-						Replace exercise
-					</button>
-					<button
-						type="button"
-						className="cursor-pointer min-h-11 w-full rounded-lg bg-blush-900/60 px-4 text-left text-blush-200 hover:bg-blush-900"
-						onClick={() => void removeExercise(exerciseAction.position)}
-					>
-						Remove from this workout
-					</button>
-				</Sheet>
+				<ExerciseActionsSheet
+					exerciseName={names.get(exerciseAction.exerciseId) ?? "Exercise"}
+					onClose={closeExerciseActions}
+					onReplace={() => setExerciseAction({ ...exerciseAction, mode: "replace" })}
+					onRemove={() => removeExercise(exerciseAction.position)}
+				/>
 			)}
 			{exerciseAction?.mode === "replace" && (
 				<AddExercisesSheet
@@ -356,6 +542,15 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					onSubmit={addExercisesToSession}
 					data={exercises}
 					routineOption={Boolean(session?.templateId)}
+				/>
+			)}
+			{restTimerExerciseId && (
+				<RestTimerSheet
+					exerciseName={names.get(restTimerExerciseId) ?? "Exercise"}
+					durationSeconds={getRestDuration(restTimer, restTimerExerciseId)}
+					onDurationChange={(durationSeconds) => setExerciseRestDuration(restTimerExerciseId, durationSeconds)}
+					onClose={() => setRestTimerExerciseId(null)}
+					error={restTimerError}
 				/>
 			)}
 		</section>

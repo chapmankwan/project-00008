@@ -5,7 +5,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db, patch, putMany, remove, startSession, type TemplateExercise, type TemplateTargetSet } from "@/lib/db";
 import { SET_TYPE_SHORT_LABELS, type SetType } from "@/lib/set-types";
 import { Num, acceptanceBtn, baseBtn } from "./ui";
-import { AddExercisesSheet, SettingSetTypeSheet } from "@/components";
+import { AddExercisesSheet, ExerciseActionsSheet, SettingSetTypeSheet } from "@/components";
 
 import clsx from "clsx";
 import { EllipsisVerticalIcon } from "@/app/icons";
@@ -27,10 +27,10 @@ export default function TemplateView({ id, onBack, onStartSession }: {
   const entries = useLiveQuery(() => db.templateExercises.where("templateId").equals(id).sortBy("position"), [id], []);
   const exercises = useLiveQuery(() => db.exercises.orderBy("name").toArray(), [], []);
   const exerciseTypes = new Map(exercises.map((exercise) => [exercise.id, exercise.type ?? "strength"]));
-  // const [pick, setPick] = useState("");
-  // const [custom, setCustom] = useState("");
+  const machineTypes = new Map(exercises.map((exercise) => [exercise.id, exercise.machineType]));
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [setTypeTarget, setSetTypeTarget] = useState<{ entryId: string; setIndex: number } | null>(null);
+  const [exerciseAction, setExerciseAction] = useState<{ entryId: string; exerciseId: string; mode: "menu" | "replace" } | null>(null);
   const names = new Map(exercises.map((e) => [e.id, e.name]));
 
   	async function addSelectedExercises(exerciseIds: string[]) {
@@ -49,6 +49,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
         targetSets: [{
           weight: 0,
           reps: isCardio ? 0 : 10,
+          machineType: machineTypes.get(exerciseId),
           ...(isCardio && { durationMinutes: 0, distanceMiles: 0 }),
         }],
       };
@@ -58,6 +59,42 @@ export default function TemplateView({ id, onBack, onStartSession }: {
   async function updateTargetSets(entry: TemplateExercise, targetSets: TemplateTargetSet[]) {
     await patch("templateExercises", entry.id, { targetSets });
   };
+
+  async function deleteTargetSet(entry: TemplateExercise, setIndex: number) {
+    const targetSets = getTargetSets(entry);
+    if (targetSets.length === 1) return;
+    const next = targetSets.filter((_, index) => index !== setIndex);
+    await updateTargetSets(entry, next);
+  }
+
+  async function replaceTemplateExercise(exerciseIds: string[]) {
+    const selectedExerciseId = exerciseIds[0];
+    if (!exerciseAction || !selectedExerciseId) return;
+    const entry = entries.find((item) => item.id === exerciseAction.entryId);
+    if (!entry) return;
+
+    const previousType = exerciseTypes.get(entry.exerciseId) ?? "strength";
+    const nextType = exerciseTypes.get(selectedExerciseId) ?? "strength";
+    const targetSets = getTargetSets(entry);
+    const updatedTargets = previousType === nextType
+      ? targetSets
+      : targetSets.map((target) => nextType === "cardio"
+        ? { weight: 0, reps: 0, durationMinutes: 0, distanceMiles: 0, machineType: machineTypes.get(selectedExerciseId) }
+        : { weight: 0, reps: 10, machineType: machineTypes.get(selectedExerciseId) });
+    await patch("templateExercises", entry.id, {
+      exerciseId: selectedExerciseId,
+      targetSets: updatedTargets,
+    });
+  }
+
+  async function removeTemplateExercise(entryId: string) {
+    const entry = entries.find((item) => item.id === entryId);
+    if (!entry) return false;
+    const exerciseName = names.get(entry.exerciseId) ?? "this exercise";
+    if (!window.confirm(`Remove ${exerciseName} from this routine?`)) return false;
+    await remove("templateExercises", entryId);
+    return true;
+  }
 
   async function updateSetType(setType: SetType) {
     if (!setTypeTarget) return;
@@ -119,21 +156,27 @@ export default function TemplateView({ id, onBack, onStartSession }: {
             const isCardio = exerciseTypes.get(en.exerciseId) === "cardio";
             return (
               <li key={en.id} className="rounded-lg border border-mono-600 bg-mono-700 p-3">
-                <div className="flex items-center justify-between">
-                  <p className="min-w-0 flex-1 truncate font-medium">{names.get(en.exerciseId) ?? "Unknown exercise"}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{names.get(en.exerciseId) ?? "Unknown exercise"}</p>
+                    {machineTypes.get(en.exerciseId) && (
+                      <p className="truncate text-xs text-lavender-200">Machine: {machineTypes.get(en.exerciseId)}</p>
+                    )}
+                  </div>
                   <span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
                     {isCardio ? "Cardio" : "Strength"}
                   </span>
                   <button
                     type="button"
-                    aria-label={`Remove ${names.get(en.exerciseId) ?? "exercise"} from routine`}
-                    className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-mono-300 hover:bg-mono-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lavender-300"
-                    onClick={() => console.log("+++ open new sheet")}
+                    aria-label={`Exercise actions for ${names.get(en.exerciseId) ?? "exercise"}`}
+                    title="Exercise actions"
+                    className="cursor-pointer grid size-9 shrink-0 place-items-center rounded-full text-mono-300 hover:bg-mono-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-lavender-300"
+                    onClick={() => setExerciseAction({ entryId: en.id, exerciseId: en.exerciseId, mode: "menu" })}
                   >
                     <EllipsisVerticalIcon />
                   </button>
                 </div>
-                <div className="grid grid-cols-[2.5rem_1fr_1fr] items-end gap-2">
+                <div className="grid grid-cols-[2.5rem_1fr_1fr_2rem] items-end gap-2">
                   <span className="text-xs font-semibold text-mono-300">{isCardio ? "Activity" : "Set"}</span>
                   {isCardio ? (
                     <>
@@ -146,10 +189,11 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                       <span className="text-xs font-semibold text-mono-300">Reps</span>
                     </>
                   )}
+                  <span aria-hidden="true" />
                 </div>
                 <ul className="my-2 space-y-2">
                   {targetSets.map((target, index) => (
-                    <li key={`${en.id}-target-${index}`} className="grid grid-cols-[2.5rem_1fr_1fr] items-center gap-2">
+                    <li key={`${en.id}-target-${index}`} className="grid grid-cols-[2.5rem_1fr_1fr_2rem] items-center gap-2">
                       {isCardio ? (
                         <span className="grid min-h-10 place-items-center rounded-lg bg-mono-600 text-xs font-medium text-mono-100">
                           A{index + 1}
@@ -202,7 +246,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                             value={target.weight}
                             onCommit={(weight) => {
                               const next = [...targetSets];
-                              next[index] = { ...target, weight };
+                              next[index] = { ...target, weight, machineType: machineTypes.get(en.exerciseId) };
                               void updateTargetSets(en, next);
                             }}
                           />
@@ -212,12 +256,25 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                             value={target.reps}
                             onCommit={(reps) => {
                               const next = [...targetSets];
-                              next[index] = { ...target, reps: Math.round(reps) };
+                              next[index] = {
+                                ...target,
+                                reps: Math.round(reps),
+                                machineType: machineTypes.get(en.exerciseId),
+                              };
                               void updateTargetSets(en, next);
                             }}
                           />
                         </>
                       )}
+                      <button
+                        type="button"
+                        disabled={targetSets.length === 1}
+                        aria-label={`Remove ${isCardio ? "activity" : "set"} ${index + 1}`}
+                        onClick={() => void deleteTargetSet(en, index)}
+                        className="grid size-8 place-items-center rounded-full text-blush-300 hover:bg-mono-600 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        <span aria-hidden="true">×</span>
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -238,6 +295,28 @@ export default function TemplateView({ id, onBack, onStartSession }: {
         <AddExercisesSheet
           onClose={() => setIsSheetOpen(false)}
           onSubmit={addSelectedExercises}
+          data={exercises}
+        />
+      )}
+
+      {exerciseAction?.mode === "menu" && (
+        <ExerciseActionsSheet
+          exerciseName={names.get(exerciseAction.exerciseId) ?? "Exercise"}
+          removeLabel="Remove from this routine"
+          onClose={() => setExerciseAction(null)}
+          onReplace={() => setExerciseAction({ ...exerciseAction, mode: "replace" })}
+          onRemove={() => removeTemplateExercise(exerciseAction.entryId)}
+        />
+      )}
+
+      {exerciseAction?.mode === "replace" && (
+        <AddExercisesSheet
+          title="Replace exercise"
+          submitLabel="Replace"
+          singleSelect
+          excludeIds={entries.map((entry) => entry.exerciseId)}
+          onClose={() => setExerciseAction(null)}
+          onSubmit={replaceTemplateExercise}
           data={exercises}
         />
       )}
