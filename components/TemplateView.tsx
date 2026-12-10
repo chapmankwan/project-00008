@@ -27,6 +27,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
   const entries = useLiveQuery(() => db.templateExercises.where("templateId").equals(id).sortBy("position"), [id], []);
   const exercises = useLiveQuery(() => db.exercises.orderBy("name").toArray(), [], []);
   const exerciseTypes = new Map(exercises.map((exercise) => [exercise.id, exercise.type ?? "strength"]));
+  const machineTypes = new Map(exercises.map((exercise) => [exercise.id, exercise.machineType]));
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [setTypeTarget, setSetTypeTarget] = useState<{ entryId: string; setIndex: number } | null>(null);
   const [exerciseAction, setExerciseAction] = useState<{ entryId: string; exerciseId: string; mode: "menu" | "replace" } | null>(null);
@@ -48,6 +49,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
         targetSets: [{
           weight: 0,
           reps: isCardio ? 0 : 10,
+          machineType: machineTypes.get(exerciseId),
           ...(isCardio && { durationMinutes: 0, distanceMiles: 0 }),
         }],
       };
@@ -77,8 +79,8 @@ export default function TemplateView({ id, onBack, onStartSession }: {
     const updatedTargets = previousType === nextType
       ? targetSets
       : targetSets.map((target) => nextType === "cardio"
-        ? { weight: 0, reps: 0, durationMinutes: 0, distanceMiles: 0 }
-        : { weight: 0, reps: 10 });
+        ? { weight: 0, reps: 0, durationMinutes: 0, distanceMiles: 0, machineType: machineTypes.get(selectedExerciseId) }
+        : { weight: 0, reps: 10, machineType: machineTypes.get(selectedExerciseId) });
     await patch("templateExercises", entry.id, {
       exerciseId: selectedExerciseId,
       targetSets: updatedTargets,
@@ -155,7 +157,12 @@ export default function TemplateView({ id, onBack, onStartSession }: {
             return (
               <li key={en.id} className="rounded-lg border border-mono-600 bg-mono-700 p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="min-w-0 flex-1 truncate font-medium">{names.get(en.exerciseId) ?? "Unknown exercise"}</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{names.get(en.exerciseId) ?? "Unknown exercise"}</p>
+                    {machineTypes.get(en.exerciseId) && (
+                      <p className="truncate text-xs text-lavender-200">Machine: {machineTypes.get(en.exerciseId)}</p>
+                    )}
+                  </div>
                   <span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
                     {isCardio ? "Cardio" : "Strength"}
                   </span>
@@ -239,7 +246,7 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                             value={target.weight}
                             onCommit={(weight) => {
                               const next = [...targetSets];
-                              next[index] = { ...target, weight };
+                              next[index] = { ...target, weight, machineType: machineTypes.get(en.exerciseId) };
                               void updateTargetSets(en, next);
                             }}
                           />
@@ -249,7 +256,11 @@ export default function TemplateView({ id, onBack, onStartSession }: {
                             value={target.reps}
                             onCommit={(reps) => {
                               const next = [...targetSets];
-                              next[index] = { ...target, reps: Math.round(reps) };
+                              next[index] = {
+                                ...target,
+                                reps: Math.round(reps),
+                                machineType: machineTypes.get(en.exerciseId),
+                              };
                               void updateTargetSets(en, next);
                             }}
                           />

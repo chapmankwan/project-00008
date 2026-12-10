@@ -160,7 +160,8 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 	const durationMinutes = Math.floor((elapsedSeconds % 3600) / 60);
 	const durationRemainderSeconds = elapsedSeconds % 60;
 	const durationLabel = `${durationHours}h${durationMinutes}m${durationRemainderSeconds}s`;
-	const volume = sets.reduce((total, set) => total + (set.done ? set.weight * set.reps : 0), 0);
+	const volume = sets.reduce((total, set) =>
+		total + (set.done && exerciseTypes.get(set.exerciseId) !== "cardio" ? set.weight * set.reps : 0), 0);
 	const volumeLabel = `${Math.round(volume).toLocaleString()} lbs`;
 	const restSecondsRemaining = restTimer.activeTimer === null
 		? null
@@ -332,7 +333,14 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					<div key={`group-${group[0].position}`}>
 				<div className="p-3">
 					<div className="flex items-center justify-between gap-2">
-						<p className="min-w-0 flex-1 truncate font-medium">{names.get(group[0].exerciseId) ?? "Unknown exercise"}</p>
+						<div className="min-w-0 flex-1">
+							<p className="truncate font-medium">{names.get(group[0].exerciseId) ?? "Unknown exercise"}</p>
+							{group[0].machineType && (
+								<p className="truncate text-xs text-lavender-200">
+									Machine: {group[0].machineType}
+								</p>
+							)}
+						</div>
 						<span className="shrink-0 rounded bg-mono-600 px-2 py-0.5 text-[10px] text-mono-300">
 							{isCardio ? "Cardio" : "Strength"}
 						</span>
@@ -394,9 +402,9 @@ export default function SessionView({ id, onBack }: { id: string; onBack: () => 
 					</div>
 					<ul className="mt-1 space-y-1">
 						{group.map((s) => {
-							const previous = previousSets.get(`${s.exerciseId}:${s.setNumber}`);
+							const previous = previousSets.get(s.id);
 							return (
-							<li key={s.id}>
+							<li key={`${s.id}:${s.exerciseId}`}>
 								<SwipeToDelete
 									label={`${isCardio ? "activity" : "set"} ${s.setNumber} of ${names.get(s.exerciseId) ?? "exercise"}`}
 									onDelete={() => void deleteSet(group, s)}

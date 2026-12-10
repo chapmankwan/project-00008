@@ -6,13 +6,21 @@ export type TableName = "exercises" | "templates" | "templateExercises" | "sessi
 type Rec = { id: string } & Record<string, unknown>;
 
 export type ExerciseType = "strength" | "cardio";
-export type Exercise = { id: string; name: string; muscle: string; type?: ExerciseType; updatedAt?: number };
+export type Exercise = {
+  id: string;
+  name: string;
+  muscle: string;
+  type?: ExerciseType;
+  machineType?: string;
+  updatedAt?: number;
+};
 export type Template = { id: string; name: string; updatedAt: number };
 export type TemplateTargetSet = {
   weight: number;
   reps: number;
   durationMinutes?: number;
   distanceMiles?: number;
+  machineType?: string;
   setType?: SetType;
 };
 // Template entries store planned strength sets or cardio activities; legacy scalar fields remain readable.
@@ -49,6 +57,7 @@ export type SessionSet = {
   reps: number;
   durationMinutes?: number;
   distanceMiles?: number;
+  machineType?: string;
   done: boolean;
   setType?: SetType;
   updatedAt: number;
@@ -154,20 +163,36 @@ export async function replaceSessionExercise(
   nextExerciseId: string,
   updateTemplate: boolean,
 ) {
-  await db.transaction("rw", [db.sessions, db.sessionSets, db.templateExercises, db.outbox], async () => {
+  await db.transaction("rw", [db.exercises, db.sessions, db.sessionSets, db.templateExercises, db.outbox], async () => {
     const session = await db.sessions.get(sessionId);
     if (!session || session.status === "completed" || previousExerciseId === nextExerciseId) return;
 
+    const previousExercise = await db.exercises.get(previousExerciseId);
+    const nextExercise = await db.exercises.get(nextExerciseId);
+    const isTypeChange = (previousExercise?.type === "cardio") !== (nextExercise?.type === "cardio");
     const timestamp = Date.now();
     const exerciseSets = (await db.sessionSets.where("sessionId").equals(sessionId).toArray())
       .filter((set) => set.position === position && set.exerciseId === previousExerciseId);
     if (exerciseSets.length === 0) return;
 
-    const updatedSets: SessionSet[] = exerciseSets.map((set) => ({
-      ...set,
-      exerciseId: nextExerciseId,
-      updatedAt: timestamp,
-    }));
+    const updatedSets: SessionSet[] = exerciseSets.map((set) => {
+      const base = {
+        ...set,
+        exerciseId: nextExerciseId,
+        machineType: nextExercise?.machineType,
+        done: false,
+        updatedAt: timestamp,
+      };
+      if (!isTypeChange) return base;
+      if (nextExercise?.type === "cardio") {
+        return { ...base, weight: 0, reps: 0, durationMinutes: 0, distanceMiles: 0 };
+      }
+
+      const strengthSet = { ...base };
+      delete strengthSet.durationMinutes;
+      delete strengthSet.distanceMiles;
+      return { ...strengthSet, weight: 0, reps: 10 };
+    });
     await db.sessionSets.bulkPut(updatedSets);
     await db.outbox.bulkAdd(updatedSets.map((set) => ({
       table: "sessionSets" as const,
@@ -220,6 +245,7 @@ export async function addSessionSet(sessionId: string, exerciseId: string, posit
       exerciseId,
       position,
       setNumber,
+      machineType: exercise?.machineType,
       weight: isCardio ? 0 : last.weight,
       reps: isCardio ? 0 : last.reps,
       ...(isCardio && {
@@ -286,7 +312,7 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
     const isCardio = exercise?.type === "cardio";
     const sessionSets = await db.sessionSets.where("sessionId").equals(sessionId).toArray();
     const position = Math.max(-1, ...sessionSets.map((set) => set.position)) + 1;
-    const last = (await lastSets(exerciseId, session.startedAt)).at(-1);
+    const last = (await lastSets(exerciseId, exercise?.machineType, session.startedAt)).at(-1);
     const timestamp = Date.now();
     const newSet: SessionSet = {
       id: crypto.randomUUID(),
@@ -294,6 +320,7 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
       exerciseId,
       position,
       setNumber: 1,
+      machineType: exercise?.machineType,
       weight: isCardio ? 0 : last?.weight ?? 0,
       reps: isCardio ? 0 : last?.reps ?? 10,
       ...(isCardio && { durationMinutes: last?.durationMinutes ?? 0, distanceMiles: last?.distanceMiles ?? 0 }),
@@ -315,6 +342,7 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
           targetSets: [{
             weight: isCardio ? 0 : last?.weight ?? 0,
             reps: isCardio ? 0 : last?.reps ?? 10,
+            machineType: exercise?.machineType,
             ...(isCardio && { durationMinutes: last?.durationMinutes ?? 0, distanceMiles: last?.distanceMiles ?? 0 }),
             setType: "normal",
           }],
@@ -333,9 +361,17 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
   });
 }
 
-async function lastSets(exerciseId: string, beforeStartedAt = Number.POSITIVE_INFINITY) {
+function normalizeMachineType(machineType?: string) {
+  return machineType?.trim().replace(/\s+/g, " ").toLowerCase() ?? "";
+}
+
+async function lastSets(
+  exerciseId: string,
+  machineType: string | undefined,
+  beforeStartedAt = Number.POSITIVE_INFINITY,
+) {
   const completedSets = (await db.sessionSets.where("exerciseId").equals(exerciseId).toArray())
-    .filter((set) => set.done);
+    .filter((set) => set.done && normalizeMachineType(set.machineType) === normalizeMachineType(machineType));
   if (completedSets.length === 0) return [];
 
   const sessions = await db.sessions.bulkGet([...new Set(completedSets.map((set) => set.sessionId))]);
@@ -357,18 +393,24 @@ export async function getPreviousSetsForSession(sessionId: string): Promise<Map<
   if (!session) return new Map();
 
   const currentSets = await db.sessionSets.where("sessionId").equals(sessionId).toArray();
-  const exerciseIds = [...new Set(currentSets.map((set) => set.exerciseId))];
-  const previousByExercise = await Promise.all(exerciseIds.map(async (exerciseId) => [
-    exerciseId,
-    await lastSets(exerciseId, session.startedAt),
-  ] as const));
+  const groupedSets = new Map<string, { exerciseId: string; machineType?: string; sets: SessionSet[] }>();
+  for (const set of currentSets) {
+    const key = JSON.stringify([set.exerciseId, normalizeMachineType(set.machineType)]);
+    const group = groupedSets.get(key) ?? { exerciseId: set.exerciseId, machineType: set.machineType, sets: [] };
+    group.sets.push(set);
+    groupedSets.set(key, group);
+  }
+  const previousByGroup = new Map(await Promise.all([...groupedSets].map(async ([key, group]) => [
+    key,
+    await lastSets(group.exerciseId, group.machineType, session.startedAt),
+  ] as const)));
   const previousSets = new Map<string, SessionSet>();
 
-  for (const [exerciseId, history] of previousByExercise) {
-    const currentExerciseSets = currentSets.filter((set) => set.exerciseId === exerciseId);
-    for (const currentSet of currentExerciseSets) {
+  for (const [key, group] of groupedSets) {
+    const history = previousByGroup.get(key) ?? [];
+    for (const currentSet of group.sets) {
       const previousSet = history[currentSet.setNumber - 1] ?? history[history.length - 1];
-      if (previousSet) previousSets.set(`${exerciseId}:${currentSet.setNumber}`, previousSet);
+      if (previousSet) previousSets.set(currentSet.id, previousSet);
     }
   }
 
@@ -382,17 +424,27 @@ export async function startSession(templateId: string): Promise<string> {
     const entries = await db.templateExercises.where("templateId").equals(templateId).sortBy("position");
     const sets: Rec[] = [];
     for (const en of entries) {
-      const last = await lastSets(en.exerciseId);
-      const isCardio = (await db.exercises.get(en.exerciseId))?.type === "cardio";
+      const exercise = await db.exercises.get(en.exerciseId);
+      const last = await lastSets(en.exerciseId, exercise?.machineType);
+      const isCardio = exercise?.type === "cardio";
       const targetSets: TemplateTargetSet[] = en.targetSets?.length
         ? en.targetSets
         : Array.from({ length: Math.max(1, en.sets ?? 3) }, () => ({ weight: 0, reps: en.reps ?? 10 }));
       for (const [index, target] of targetSets.entries()) {
         const previousSet = last[index] ?? last[last.length - 1];
+        const targetMatchesMachine = normalizeMachineType(target.machineType)
+          === normalizeMachineType(exercise?.machineType);
+        const targetWeight = targetMatchesMachine && target.weight > 0
+          ? target.weight
+          : previousSet?.weight ?? 0;
+        const targetReps = targetMatchesMachine && target.reps
+          ? target.reps
+          : previousSet?.reps || 10;
         sets.push({
           id: crypto.randomUUID(), sessionId, exerciseId: en.exerciseId, position: en.position, setNumber: index + 1,
-          weight: isCardio ? 0 : target.weight > 0 ? target.weight : previousSet?.weight ?? 0,
-          reps: isCardio ? 0 : target.reps || previousSet?.reps || 10,
+          machineType: exercise?.machineType,
+          weight: isCardio ? 0 : targetWeight,
+          reps: isCardio ? 0 : targetReps,
           ...(isCardio && {
             durationMinutes: target.durationMinutes !== undefined && target.durationMinutes > 0
               ? target.durationMinutes
@@ -426,7 +478,7 @@ export async function removeSession(id: string) {
 }
 
 export async function finishSession(id: string): Promise<boolean> {
-  return db.transaction("rw", [db.sessions, db.sessionSets, db.outbox], async () => {
+  return db.transaction("rw", [db.exercises, db.sessions, db.sessionSets, db.outbox], async () => {
     const session = await db.sessions.get(id);
     if (!session || session.status === "completed") return false;
 
@@ -435,12 +487,25 @@ export async function finishSession(id: string): Promise<boolean> {
     if (currentSets.length === 0 || currentSets.some((set) => !set.done)) return false;
 
     const completedSets = currentSets.filter((set) => set.done);
-    const totalVolume = completedSets.reduce((total, set) => total + set.weight * set.reps, 0);
     const exerciseIds = [...new Set(completedSets.map((set) => set.exerciseId))];
+    const exercises = await db.exercises.bulkGet(exerciseIds);
+    const exerciseTypes = new Map(exercises.filter((exercise): exercise is Exercise => !!exercise)
+      .map((exercise) => [exercise.id, exercise.type ?? "strength"]));
+    const totalVolume = completedSets.reduce((total, set) =>
+      total + (exerciseTypes.get(set.exerciseId) === "cardio" ? 0 : set.weight * set.reps), 0);
+    const strengthGroups = new Map<string, { exerciseId: string; machineType?: string; sets: SessionSet[] }>();
+    for (const set of completedSets) {
+      if (exerciseTypes.get(set.exerciseId) === "cardio") continue;
+      const key = JSON.stringify([set.exerciseId, normalizeMachineType(set.machineType)]);
+      const group = strengthGroups.get(key) ?? { exerciseId: set.exerciseId, machineType: set.machineType, sets: [] };
+      group.sets.push(set);
+      strengthGroups.set(key, group);
+    }
     let recordsBroken = 0;
 
-    for (const exerciseId of exerciseIds) {
-      const exerciseSets = await db.sessionSets.where("exerciseId").equals(exerciseId).toArray();
+    for (const { exerciseId, machineType, sets } of strengthGroups.values()) {
+      const exerciseSets = (await db.sessionSets.where("exerciseId").equals(exerciseId).toArray())
+        .filter((set) => normalizeMachineType(set.machineType) === normalizeMachineType(machineType));
       const relatedSessions = await db.sessions.bulkGet([...new Set(exerciseSets.map((set) => set.sessionId))]);
       const sessionsById = new Map(relatedSessions.filter((item): item is Session => !!item).map((item) => [item.id, item]));
       const previousBestWeight = exerciseSets.reduce((best, set) => {
@@ -451,9 +516,7 @@ export async function finishSession(id: string): Promise<boolean> {
           && setSession.status !== "active";
         return isEarlierCompletedSession && set.done ? Math.max(best, set.weight) : best;
       }, 0);
-      const currentBestWeight = completedSets
-        .filter((set) => set.exerciseId === exerciseId)
-        .reduce((best, set) => Math.max(best, set.weight), 0);
+      const currentBestWeight = sets.reduce((best, set) => Math.max(best, set.weight), 0);
 
       if (currentBestWeight > previousBestWeight) recordsBroken++;
     }
