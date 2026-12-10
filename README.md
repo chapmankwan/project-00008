@@ -20,7 +20,9 @@ The Profile tab supports Supabase passwordless email-link sign-in. Create a Supa
 
 Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` from your Supabase project settings, then restart the app. The publishable key is intended for browser use; never put a Supabase service-role key in a `NEXT_PUBLIC_` variable.
 
-Sign-in creates an account on first use. Apply all SQL files in `supabase/migrations` in timestamp order in the Supabase SQL editor (or with the Supabase CLI) to create the authenticated sync storage and revision-based conflict handling.
+Sign-in creates an account on first use. Apply all SQL files in `supabase/migrations` in timestamp order in the Supabase SQL editor (or with the Supabase CLI) to create authenticated sync storage, revision-based conflict handling, and per-install device revocation.
+
+For account recovery, request a fresh email link in recovery mode; it is sent only for an existing account and does not create a new one. If you have lost access to that inbox, recover the email account with its provider first. The Account panel lists sign-in sessions and can revoke sync access per session. Revocation does not sign out the Supabase session or erase offline workouts; sign out and back in to create a new sync session for that device.
 
 Signed-in devices push local outbox changes and pull server changes when online, on reconnect, and when returning to the app. The first sync seeds the account with existing local records. Sync is per-account; an IndexedDB database is bound to the first account that starts syncing, and sync is blocked if another account signs in on that device.
 

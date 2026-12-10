@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import {
   isSyncRequestItem,
+  isSyncDeviceName,
   isSyncTableName,
   SYNC_PULL_PAGE_SIZE,
   SYNC_PUSH_BATCH_SIZE,
@@ -63,17 +64,26 @@ function parsePushRpcRecord(value: unknown): SyncPushResult | null {
   return record ? { ...record, accepted: value.accepted } : null;
 }
 
-function parseRequestBody(value: unknown): { items: SyncRequestItem[]; cursor: string } | null {
+function parseRequestBody(value: unknown): {
+  items: SyncRequestItem[];
+  cursor: string;
+  deviceName: string;
+} | null {
   if (!isObject(value)
     || !Array.isArray(value.items)
     || value.items.length > SYNC_PUSH_BATCH_SIZE
-    || !value.items.every(isSyncRequestItem)) {
+    || !value.items.every(isSyncRequestItem)
+    || !isSyncDeviceName(value.deviceName)) {
     return null;
   }
 
   const cursor = value.cursor === undefined ? "0" : value.cursor;
   if (typeof cursor !== "string" || !/^\d+$/.test(cursor)) return null;
-  return { items: value.items, cursor };
+  return {
+    items: value.items,
+    cursor,
+    deviceName: value.deviceName,
+  };
 }
 
 export async function POST(request: Request) {
@@ -121,10 +131,26 @@ export async function POST(request: Request) {
     return Response.json({ error: "Sign in to sync workout data." }, { status: 401 });
   }
 
+  const { data: registration, error: registrationError } = await supabase.rpc("register_workout_sync_device", {
+    p_device_name: body.deviceName.trim(),
+  });
+  if (registrationError || registration !== true) {
+    if (registrationError?.code === "42501") {
+      return Response.json({ error: registrationError.message }, { status: 403 });
+    }
+    console.error("Could not register the syncing device:", registrationError);
+    return Response.json({
+      error: "The device-management RPC is unavailable. Apply 20261210143300_workout_sync_devices.sql after the earlier migrations, then reload the Supabase API schema cache.",
+    }, { status: 503 });
+  }
+
   const { data: pushData, error: pushError } = await supabase.rpc("push_workout_changes", {
     p_items: body.items,
   });
   if (pushError || !Array.isArray(pushData)) {
+    if (pushError?.code === "42501") {
+      return Response.json({ error: pushError.message }, { status: 403 });
+    }
     console.error("Could not push workout sync changes:", pushError);
     return Response.json({
       error: "Could not save workout changes. Verify that the Supabase sync migration is installed.",
@@ -142,6 +168,9 @@ export async function POST(request: Request) {
     p_limit: SYNC_PULL_PAGE_SIZE,
   });
   if (pullError || !Array.isArray(pullData)) {
+    if (pullError?.code === "42501") {
+      return Response.json({ error: pullError.message }, { status: 403 });
+    }
     console.error("Could not pull workout sync changes:", pullError);
     return Response.json({ error: "Could not retrieve workout changes. Sync will retry." }, { status: 503 });
   }

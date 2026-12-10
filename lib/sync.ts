@@ -2,7 +2,10 @@ import { db, type OutboxItem, type SyncConflict, type SyncConflictVersion } from
 import { getSupabaseBrowserClient } from "./supabase/client";
 import {
   parseSyncResponse,
+  parseSyncDevicesResponse,
+  isSyncSessionId,
   SYNC_PUSH_BATCH_SIZE,
+  type SyncDevice,
   type SyncRequestItem,
   type SyncRecord,
   type SyncTableName,
@@ -57,6 +60,79 @@ function conflictKey(table: SyncTableName, recordId: string) {
 
 function revisionKey(table: SyncTableName, recordId: string) {
   return `${SYNC_REVISION_PREFIX}${conflictKey(table, recordId)}`;
+}
+
+function getSyncDeviceName() {
+  const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  const platform = /iPhone|iPad|iPod/i.test(userAgent)
+    ? "iOS"
+    : /Android/i.test(userAgent)
+      ? "Android"
+      : /Mac OS/i.test(userAgent)
+        ? "macOS"
+        : /Windows/i.test(userAgent)
+          ? "Windows"
+          : /Linux/i.test(userAgent)
+            ? "Linux"
+            : "Web";
+  return `Minifridge · ${platform}`;
+}
+
+async function readDeviceApiResponse(response: Response) {
+  let result: unknown;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`Device management returned invalid JSON (${response.status}).`);
+  }
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new Error("The server could not verify your sign-in. Sign out and sign in again, then retry.");
+    }
+    const message = typeof result === "object"
+      && result !== null
+      && "error" in result
+      && typeof result.error === "string"
+      ? result.error
+      : `Device management failed (${response.status}).`;
+    throw new Error(message);
+  }
+  return result;
+}
+
+export async function registerSyncDevice() {
+  const response = await fetch("/api/devices", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deviceName: getSyncDeviceName() }),
+  });
+  const result = await readDeviceApiResponse(response);
+  if (typeof result !== "object" || result === null || !("registered" in result) || result.registered !== true) {
+    throw new Error("Device registration returned an invalid response.");
+  }
+}
+
+export async function fetchSyncDevices(): Promise<SyncDevice[]> {
+  const response = await fetch("/api/devices", { credentials: "same-origin" });
+  const result = await readDeviceApiResponse(response);
+  const devices = parseSyncDevicesResponse(result);
+  if (!devices) throw new Error("Device management returned an invalid device list.");
+  return devices;
+}
+
+export async function revokeSyncDevice(sessionId: string) {
+  if (!isSyncSessionId(sessionId)) throw new Error("The selected device session is invalid.");
+  const response = await fetch("/api/devices", {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId }),
+  });
+  const result = await readDeviceApiResponse(response);
+  if (typeof result !== "object" || result === null || !("revoked" in result) || result.revoked !== true) {
+    throw new Error("Device revocation returned an invalid response.");
+  }
 }
 
 function valuesMatch(left: unknown, right: unknown): boolean {
@@ -174,7 +250,7 @@ async function postSyncBatch(items: SyncRequestItem[], cursor: string) {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ items, cursor }),
+    body: JSON.stringify({ items, cursor, deviceName: getSyncDeviceName() }),
   });
 
   let responseJson: unknown;
@@ -487,6 +563,7 @@ export async function flushOutbox() {
     if (!user) return;
 
     await prepareInitialSync(user.id);
+    await registerSyncDevice();
     if (!await establishRevisionBaseline(supabase, user.id)) return;
 
     const cursorKey = `${SYNC_CURSOR_PREFIX}${user.id}`;

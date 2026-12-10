@@ -9,6 +9,14 @@ export const SYNC_PUSH_BATCH_SIZE = 200;
 export const SYNC_PULL_PAGE_SIZE = 500;
 
 export type SyncTableName = typeof SYNC_TABLES[number];
+export type SyncDevice = {
+    sessionId: string;
+    deviceName: string;
+    createdAt: string;
+    lastSeenAt: string;
+    revokedAt: string | null;
+    isCurrent: boolean;
+};
 export type SyncRequestItem = {
     seq?: number;
     table: SyncTableName;
@@ -37,6 +45,7 @@ export type SyncResponse = {
     hasMore: boolean;
 };
 const syncTableNames: ReadonlySet<string> = new Set(SYNC_TABLES);
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -50,6 +59,42 @@ function isBaseRevision(value: unknown): value is string {
     return isDecimalString(value)
         && value.length <= 19
         && (value.length < 19 || value <= "9223372036854775807");
+}
+
+export function isSyncSessionId(value: unknown): value is string {
+    return typeof value === "string" && uuidPattern.test(value);
+}
+
+export function isSyncDeviceName(value: unknown): value is string {
+    return typeof value === "string" && value.trim().length > 0 && value.length <= 80;
+}
+
+export function parseSyncDevicesResponse(value: unknown): SyncDevice[] | null {
+    if (!isObject(value) || !Array.isArray(value.devices)) return null;
+    const devices: SyncDevice[] = [];
+    for (const device of value.devices) {
+        if (!isObject(device)
+            || !isSyncSessionId(device.sessionId)
+            || !isSyncDeviceName(device.deviceName)
+            || typeof device.createdAt !== "string"
+            || Number.isNaN(Date.parse(device.createdAt))
+            || typeof device.lastSeenAt !== "string"
+            || Number.isNaN(Date.parse(device.lastSeenAt))
+            || typeof device.isCurrent !== "boolean"
+            || (device.revokedAt !== null
+                && (typeof device.revokedAt !== "string" || Number.isNaN(Date.parse(device.revokedAt))))) {
+            return null;
+        }
+        devices.push({
+            sessionId: device.sessionId,
+            deviceName: device.deviceName,
+            createdAt: device.createdAt,
+            lastSeenAt: device.lastSeenAt,
+            revokedAt: device.revokedAt,
+            isCurrent: device.isCurrent,
+        });
+    }
+    return devices;
 }
 
 export function isSyncTableName(value: unknown): value is SyncTableName {
