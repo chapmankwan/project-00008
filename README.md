@@ -20,9 +20,11 @@ The Profile tab supports Supabase passwordless email-link sign-in. Create a Supa
 
 Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` from your Supabase project settings, then restart the app. The publishable key is intended for browser use; never put a Supabase service-role key in a `NEXT_PUBLIC_` variable.
 
-Sign-in creates an account on first use. Apply [`supabase/migrations/20261210140000_workout_sync.sql`](./supabase/migrations/20261210140000_workout_sync.sql) in the Supabase SQL editor (or with the Supabase CLI) to create the authenticated sync storage and RPC functions.
+Sign-in creates an account on first use. Apply all SQL files in `supabase/migrations` in timestamp order in the Supabase SQL editor (or with the Supabase CLI) to create the authenticated sync storage and revision-based conflict handling.
 
-Signed-in devices push local outbox changes and pull server changes when online, on reconnect, and when returning to the app. The first sync seeds the account with existing local records. Sync is per-account; an IndexedDB database is bound to the first account that starts syncing, and sync is blocked if another account signs in on that device. Records use last-write-wins by client `updatedAt`; when timestamps match, the later server-accepted write wins. Deletes are stored as tombstones so they propagate to other devices.
+Signed-in devices push local outbox changes and pull server changes when online, on reconnect, and when returning to the app. The first sync seeds the account with existing local records. Sync is per-account; an IndexedDB database is bound to the first account that starts syncing, and sync is blocked if another account signs in on that device.
+
+Each record write includes the server revision last seen by that device. The server accepts it only if that revision is still current; otherwise, the app keeps the device's version and the server version as a conflict. The user chooses which version to keep in the Account panel. Keeping the device version retries it against the latest server revision. Changes to different records sync independently, and deletes use the same revision check with tombstones. Client timestamps do not decide which version wins.
 
 Workouts remain available offline. Changes made offline are queued and synced after reconnecting and signing in.
 

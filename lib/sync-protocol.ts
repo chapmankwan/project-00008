@@ -16,6 +16,7 @@ export type SyncRequestItem = {
     op: "put" | "delete";
     payload?: unknown;
     ts: number;
+    baseRevision: string;
 };
 
 export type SyncRecord = {
@@ -45,6 +46,12 @@ function isDecimalString(value: unknown): value is string {
     return typeof value === "string" && /^\d+$/.test(value);
 }
 
+function isBaseRevision(value: unknown): value is string {
+    return isDecimalString(value)
+        && value.length <= 19
+        && (value.length < 19 || value <= "9223372036854775807");
+}
+
 export function isSyncTableName(value: unknown): value is SyncTableName {
     return typeof value === "string" && syncTableNames.has(value);
 }
@@ -58,6 +65,7 @@ export function isSyncRequestItem(value: unknown): value is SyncRequestItem {
         || typeof value.ts !== "number"
         || !Number.isSafeInteger(value.ts)
         || value.ts < 0
+        || !isBaseRevision(value.baseRevision)
         || (value.op !== "put" && value.op !== "delete")) {
         return false;
     }

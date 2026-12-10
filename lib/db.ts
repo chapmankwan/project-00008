@@ -65,6 +65,22 @@ export type SessionSet = {
   updatedAt: number;
 };
 export type OutboxItem = { seq?: number; table: TableName; recordId: string; op: "put" | "delete"; payload?: unknown; ts: number };
+export type SyncConflictVersion = {
+  deleted: boolean;
+  payload: Record<string, unknown> | null;
+};
+export type SyncConflict = {
+  key: string;
+  table: TableName;
+  recordId: string;
+  local: SyncConflictVersion;
+  server: {
+    deleted: boolean;
+    payload: Record<string, unknown> | null;
+    revision: string;
+  };
+  detectedAt: number;
+};
 
 class WorkoutDB extends Dexie {
   exercises!: EntityTable<Exercise, "id">;
@@ -74,6 +90,7 @@ class WorkoutDB extends Dexie {
   sessionSets!: EntityTable<SessionSet, "id">;
   outbox!: EntityTable<OutboxItem, "seq">;
   syncMetadata!: EntityTable<SyncMetadata, "key">;
+  syncConflicts!: EntityTable<SyncConflict, "key">;
 
   constructor() {
     super("workout-pwa");
@@ -91,6 +108,11 @@ class WorkoutDB extends Dexie {
     this.version(4).stores({
       exercises: "id, name", templates: "id, name", templateExercises: "id, templateId", outbox: "++seq",
       sessions: "id, startedAt", sessionSets: "id, sessionId, exerciseId", syncMetadata: "key",
+    });
+    this.version(5).stores({
+      exercises: "id, name", templates: "id, name", templateExercises: "id, templateId", outbox: "++seq",
+      sessions: "id, startedAt", sessionSets: "id, sessionId, exerciseId", syncMetadata: "key",
+      syncConflicts: "key",
     });
   }
 }
