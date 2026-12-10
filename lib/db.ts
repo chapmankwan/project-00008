@@ -437,9 +437,11 @@ export async function startSession(templateId: string): Promise<string> {
         const targetWeight = targetMatchesMachine && target.weight > 0
           ? target.weight
           : previousSet?.weight ?? 0;
-        const targetReps = targetMatchesMachine && target.reps
+        const defaultReps = en.reps ?? 10;
+        const hasCustomRepTarget = target.reps !== defaultReps;
+        const targetReps = targetMatchesMachine && hasCustomRepTarget && target.reps
           ? target.reps
-          : previousSet?.reps || 10;
+          : previousSet?.reps || target.reps || 10;
         sets.push({
           id: crypto.randomUUID(), sessionId, exerciseId: en.exerciseId, position: en.position, setNumber: index + 1,
           machineType: exercise?.machineType,
